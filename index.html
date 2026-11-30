@@ -359,7 +359,7 @@ screens.home = () => {
     <h1 class="display">${greet},<br>${esc(S().name)}.</h1>
     <p class="muted" style="margin:8px 0 0">Your brain is full. Untangle it.</p>
     ${up.length ? `<div class="label">Coming up</div>${up.map(itemCard).join('')}` : ''}
-    ${S().demoMode ? `<div class="card row between" style="margin-top:20px;background:var(--soft);border-color:#FFD4B8"><span class="small"><b>Demo mode is on</b><br>Recording uses the sample, not your mic.</span><button class="btn sm" onclick="setMode(false)">Go live</button></div>` : ''}
+    ${S().demoMode ? `<div class="card row between" style="margin-top:20px;background:var(--soft);border-color:#FFD4B8"><span class="small"><b>Demo mode is on</b><br>Recording uses the sample, not your mic.</span><button class="btn sm" onclick="setS('demoMode',false);toast('Demo mode off — using your mic')">Turn off</button></div>` : ''}
     <button class="recbig" onclick="startRecording()" aria-label="Start recording">${ic('mic')}</button>
     <p style="text-align:center;margin:0;font-weight:600">Tap and just talk</p>
     <p class="small muted" style="text-align:center;margin:2px 0 0">English, Filipino, or both. Ramble — I'll sort it out.</p>
@@ -640,11 +640,6 @@ screens.profile = () => {
   return `<div class="screen"><div class="scroll">
     <div class="topbar">${backBtn()}<span></span></div>
     <div class="row"><div class="avatar" style="width:56px;height:56px;border-radius:28px;font-size:22px">${esc((s.name||'U')[0])}</div><div><h2>${esc(s.name)}</h2><div class="small muted">${db.notes.length} notes · ${db.subjects.length} subjects</div></div></div>
-    <div class="label">Recording mode</div>
-    <div class="card" style="padding:14px">
-      <div class="seg" style="width:100%"><button style="flex:1;padding:10px" class="${s.demoMode?'':'on'}" onclick="setMode(false)">Live · my voice</button><button style="flex:1;padding:10px" class="${s.demoMode?'on':''}" onclick="setMode(true)">Demo · sample</button></div>
-      <div class="small muted" style="margin-top:10px" id="micStatus">${s.demoMode ? 'Stop uses the sample Taglish recording. Works with no internet and no mic.' : 'Records your real voice.'}</div>
-    </div>
     <div class="label">Reminders</div>
     <div class="set"><span>Reminder style</span>${seg('reminderStyle',['Gentle','Standard','Firm'])}</div>
     <div class="set"><span>Quiet hours</span><input class="field" style="width:150px;height:38px;text-align:right" value="${esc(s.quiet)}" onchange="setS('quiet',this.value,true)"></div>
@@ -668,6 +663,7 @@ screens.profile = () => {
         <button class="btn ghost sm" style="margin-top:12px" onclick="testAI()">Test connection</button>
       </details>
     </div>
+    <div class="set"><span><div>Demo mode (works offline)</div><div class="tiny">Stop always uses the sample Taglish recording.</div></span>${tog('demoMode')}</div>
     <div class="label">Demo tools</div>
     <div style="display:grid;gap:10px">
       <button class="btn ghost" onclick="useSample(true)">Load sample recording now</button>
@@ -688,25 +684,6 @@ function resetApp(withDemo) {
   save(); for (const c in chats) delete chats[c]; chats.all = [];
   tabGo('home'); toast(withDemo ? 'Demo examples loaded' : 'All clear — fresh start');
 }
-async function setMode(demo) {
-  setS('demoMode', demo);
-  if (demo) return toast('Demo mode on — Stop uses the sample');
-  await checkMic(true);
-}
-async function checkMic(ask) {
-  const el = () => $('#micStatus');
-  const say = (t) => { const e = el(); if (e) e.innerHTML = t; };
-  if (!navigator.mediaDevices?.getUserMedia) return say(window.isSecureContext ? 'This browser can\'t record audio.' : '<b style="color:#9B2C1F">Mic blocked on this link.</b> Phones only allow the mic on https:// links — open the GitHub Pages link instead.');
-  try {
-    const p = await navigator.permissions?.query({ name: 'microphone' }).catch(() => null);
-    if (p?.state === 'granted') return say('<b style="color:var(--green)">✓ Microphone allowed.</b> Records your real voice.');
-    if (p?.state === 'denied') return say('<b style="color:#9B2C1F">Microphone blocked.</b> Allow it in your browser\'s site settings, then switch to Live again.');
-    if (!ask) return say('Records your real voice. Tap Live to allow the mic now.');
-    const st = await navigator.mediaDevices.getUserMedia({ audio: true }); st.getTracks().forEach(t => t.stop());
-    say('<b style="color:var(--green)">✓ Microphone allowed.</b> Records your real voice.'); toast('Mic ready — live mode on');
-  } catch (e) { say('<b style="color:#9B2C1F">Microphone blocked.</b> Allow it in your browser\'s site settings, then switch to Live again.'); }
-}
-afterRender.profile = () => { if (!S().demoMode) checkMic(false); };
 function setS(k, v, quiet) { db.settings[k] = v; save(); if (!quiet) render(); }
 function hasWebSpeech() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
 async function testAI() {
@@ -755,7 +732,7 @@ async function startRecording() {
   rec = { chunks: [], srText: '', t0: Date.now() };
   $('#recmode').textContent = S().demoMode ? 'Demo mode' : (S().openaiKey ? '' : hasWebSpeech() ? 'Browser speech' : '');
   try {
-    if (!S().demoMode && navigator.mediaDevices?.getUserMedia) {
+    if (navigator.mediaDevices?.getUserMedia) {
       rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       setupWave(rec.stream);
       if (!S().demoMode && S().openaiKey) {
