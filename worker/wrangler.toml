@@ -1,0 +1,15 @@
+name = "untangle-api"
+main = "index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+# Sites allowed to use this API, comma-separated (no trailing slash).
+# localhost / 127.0.0.1 are always allowed for testing with Live Server.
+# Replace with your GitHub Pages address, e.g. "https://yourname.github.io"
+ALLOWED_ORIGINS = "https://mynameish4r01d.github.io"
+
+# The API keys are NOT here. Set them once with:
+#   npx wrangler secret put OPENAI_KEY
+#   npx wrangler secret put CLAUDE_KEY
