@@ -437,7 +437,8 @@ screens.home = () => {
         .slice(0, 2);
     const quiet = quietUntil();
     return `<div class="screen"><div class="scroll home">
-    <div class="topbar"><span class="muted">${greet}, ${esc(S().name)}</span>${profileBtn()}</div>
+    <div class="topbar page"><span></span>${profileBtn()}</div>
+    <p class="muted" style="margin:0 0 4px">${greet}, ${esc(S().name)}</p>
     <h1 class="display">What’s on your mind?</h1>
     ${quiet ? `<div class="li">${mascot(48, 'sleepy')}<span class="small muted">Quiet hours. I’ll hold nudges until ${esc(quiet)}.</span></div>` : ''}
     ${S().demoMode ? `<div class="li"><span class="small grow"><b>Demo mode is on.</b> Recording uses the sample.</span><button class="link" onclick="setMode(false)">Go live</button></div>` : ''}
@@ -667,7 +668,7 @@ screens.subjects = () => {
       <span class="s due">${nd ? `${ic('cal')}<span>${esc(nd.title)} · ${esc(wkShort(nd.date))}</span>` : '<span class="muted">No deadlines</span>'}</span></button>`;
     };
     return `<div class="screen"><div class="scroll">
-    <div class="topbar head"><div><h1>Subjects</h1><p class="sub">Sorted for you · add your own anytime</p></div>${profileBtn()}</div>
+    <div class="topbar page"><span></span>${profileBtn()}</div><h1>Subjects</h1><p class="sub">Sorted for you · add your own anytime</p>
     ${db.subjects.length ? `<div class="grid2">${db.subjects.map(tile).join('')}</div>` : `<div class="empty">${mascot(64, 'confused')}<span>No folders yet. Record your first class and I’ll make one for you.</span></div>`}
     ${unsorted.length ? `<button class="li tap" style="border-top:1px solid var(--line)" onclick="go('subject',{s:'Unsorted'})"><span class="circ">${ic('note')}</span><span class="grow"><span class="t">Unsorted</span><span class="s">${unsorted.length} note${unsorted.length === 1 ? '' : 's'} we couldn’t place yet</span></span>${ic('chev', 'i chev')}</button>` : ''}
     <button class="textbtn" onclick="newFolder()">${ic('plus')}New folder</button>
@@ -743,7 +744,7 @@ screens.todos = () => {
         .filter(x => x.done)
         .sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
     return `<div class="screen"><div class="scroll">
-    <div class="topbar head"><div><h1>To-dos</h1><p class="sub">Things you said you’d do</p></div>${profileBtn()}</div>
+    <div class="topbar page"><span></span>${profileBtn()}</div><h1>To-dos</h1><p class="sub">Things you said you’d do</p>
     <form class="addrow" onsubmit="addManualTodo();return false">
       <input class="field" id="todoInput" placeholder="Add a to-do…" autocomplete="off" enterkeyhint="done">
       <button class="btn soft sm" style="height:48px" aria-label="Add">${ic('plus')}</button>
@@ -810,7 +811,7 @@ screens.calendar = p => {
         (groups[g] = groups[g] || []).push(x);
     });
     return `<div class="screen"><div class="scroll">
-    <div class="topbar head"><div><h1>Calendar</h1><p class="sub">Found in what you said</p></div>${profileBtn()}</div>
+    <div class="topbar page"><span></span>${profileBtn()}</div><h1>Calendar</h1><p class="sub">Found in what you said</p>
     <div class="row between monthrow"><b>${wkStart.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}</b>
       <div class="row" style="gap:0;margin-right:-11px"><button class="iconbtn" aria-label="Previous week" onclick="go('calendar',{focus:'${iso(addDays(wkStart, -7))}'},false)">${ic('back')}</button><button class="iconbtn" aria-label="Next week" onclick="go('calendar',{focus:'${iso(addDays(wkStart, 7))}'},false)">${ic('chev')}</button></div></div>
     <div class="week">${days
@@ -895,7 +896,7 @@ function askScreen(noteId) {
         ? ['Summarize this', 'Make a checklist']
         : ['I’m stuck. Help me start', 'What’s due this week?'];
     return `<div class="screen ask"><div class="scroll" id="chat">
-    ${n ? `<div class="topbar">${backTitle(n.title)}${profileBtn()}</div><h1>Ask about this note</h1>` : `<div class="topbar head"><h1>Talk it out</h1>${profileBtn()}</div>`}
+    ${n ? `<div class="topbar">${backTitle(n.title)}${profileBtn()}</div><h1>Ask about this note</h1>` : `<div class="topbar page"><span></span>${profileBtn()}</div><h1>Talk it out</h1>`}
     <p class="sub">${n ? 'Anything about this note: explain it, quiz you, plan it' : 'Ask me anything. I know your notes too.'}</p>
     <div id="msgs">${msgs.length ? '' : `<div class="msg-a">${mascot(28)}<div class="grow"><div class="atext">${n ? `What do you want to do with “${esc(n.title)}”?` : `Hi ${esc(S().name)}! What’s on your mind? Ask me anything: what’s due, what Sir said in class, how to start that report, or just how your day’s going.`}</div></div></div>`}${msgs.map(m => msgHTML(m, noteId)).join('')}</div>
   </div>
@@ -1627,9 +1628,16 @@ const ASK_SYSTEM = `You are Untangle, a warm, upbeat companion for a college stu
 - ADHD-friendly: keep replies short (1–4 sentences, or a short list with "•"). One clear next step beats a long plan. Suggest tiny starts ("just 10 minutes"). Never guilt-trip or lecture.
 - Match their language: if they write in Taglish or Filipino, reply in the same casual mix.
 - If they sound really distressed or mention hurting themselves, be gentle and take it seriously, and encourage them to reach out to someone they trust or the NCMH Crisis Hotline (1553).
-- Plain text only: no markdown headers or bold. Say dates like "Friday, Dec 4".
+- Plain text only: no emojis or emoticons, no markdown headers or bold. Say dates like "Friday, Dec 4".
 - "Quiz me": ask 3 short questions, then the answers at the end. "Make a checklist": use "☐" items.
 Reply with JSON only: {"answer": "...", "sources": ["note id", ...]}. List only the ids of notes you actually used (usually none).`;
+// Safety net in case the AI uses emojis anyway. Keeps "•" and "☐" list markers.
+const noEmoji = t =>
+    String(t)
+        .replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\uFE0F\u200D\u20E3]/gu, '')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/ +([.,!?])/g, '$1')
+        .trim();
 async function answerQuestion(noteId, q, history = []) {
     const notes = noteId ? [noteById(noteId)] : db.notes;
     if (S().demoMode || !AI()) return localAnswer(notes, q);
@@ -1674,7 +1682,10 @@ ${typed.length ? `To-dos they typed in: ${JSON.stringify(typed)}` : ''}`;
         out = { answer: raw.trim() }; // a plain-text reply is fine too
     }
     const valid = new Set(notes.map(n => n.id));
-    return { answer: out.answer || '…', sources: (out.sources || []).filter(id => valid.has(id)) };
+    return {
+        answer: noEmoji(out.answer || '') || '…',
+        sources: (out.sources || []).filter(id => valid.has(id)),
+    };
 }
 function localAnswer(notes, q) {
     return new Promise(res =>
@@ -1693,7 +1704,7 @@ function localAnswer(notes, q) {
                     .sort((a, b) => a.due.localeCompare(b.due));
                 if (!ds.length)
                     return res({
-                        answer: 'Nothing is due in the next 7 days based on your notes. 🎉',
+                        answer: 'Nothing is due in the next 7 days based on your notes.',
                         sources: [],
                     });
                 return res({
