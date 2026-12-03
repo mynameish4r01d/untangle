@@ -69,9 +69,25 @@ const MOODS = {
                 `<text x="176" y="30" font-family="Inter, sans-serif" font-weight="700" font-size="22" fill="${M_INK}">z</text>`,
         ),
 };
+/* Idle mode: a large (48px+) default mascot plays a transparent looping video instead.
+   The static SVG stays underneath and is only hidden once the video is actually playing,
+   so a failed/blocked video never shows a black box. Skipped for reduced motion and for
+   Safari/iOS (WebKit renders VP9 alpha as opaque black). */
+const IDLE_VIDEO = 'assets/untangle_mascot_idle.webm';
+const idleVideoOK = () => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    const ua = navigator.userAgent;
+    const iOS =
+        /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const safari = /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/.test(ua);
+    if (iOS || safari) return false;
+    return !!document.createElement('video').canPlayType?.('video/webm; codecs="vp9"');
+};
 function mascot(size = 24, mood = 'default', cls = '') {
     if (size < 48 || !MOODS[mood]) mood = 'default';
-    return `<svg class="mascot m-${mood} ${cls}" width="${size}" height="${size}" viewBox="0 0 200 200" aria-hidden="true">${MOODS[mood]()}</svg>`;
+    const svg = `<svg class="mascot m-${mood} ${cls}" width="${size}" height="${size}" viewBox="0 0 200 200" aria-hidden="true">${MOODS[mood]()}</svg>`;
+    if (size < 48 || mood !== 'default' || !idleVideoOK()) return svg;
+    return `<span class="mascot mvid ${cls}" style="width:${size}px;height:${size}px" aria-hidden="true">${svg}<video src="${IDLE_VIDEO}" autoplay loop muted playsinline preload="auto" disablepictureinpicture disableremoteplayback tabindex="-1" onplaying="this.parentNode.classList.add('on')" onerror="this.remove()"></video></span>`;
 }
 function cheer() {
     const el = document.createElement('div');
@@ -365,12 +381,19 @@ function toggleSpeak(text) {
 /* ---------- router ---------- */
 let state = { screen: 'home', params: {} };
 const history_ = [];
+// How the next screen should come in: 'fwd' slides from the right, 'back' from the left,
+// 'tab' fades up, 'fade' just fades. Empty = an in-place refresh, so no animation.
+let navAnim = '';
 function go(screen, params = {}, push = true) {
-    if (push) history_.push(state);
+    if (push) {
+        history_.push(state);
+        navAnim = 'fwd';
+    }
     state = { screen, params };
     render();
 }
 function back() {
+    navAnim = 'back';
     const prev = history_.pop();
     if (prev) {
         state = prev;
@@ -378,15 +401,22 @@ function back() {
     } else go('home', {}, false);
 }
 function tabGo(screen) {
+    if (state.screen !== screen) navAnim = 'tab';
     history_.length = 0;
     go(screen, {}, false);
 }
 
+const TABS = ['home', 'subjects', 'todos', 'calendar', 'ask'];
+let lastTab = -1;
 function tabbar(active) {
     // Selected tab shows the filled version of its icon (e.g. a solid black mic).
     const t = (id, icon, label) =>
         `<button class="tab ${active === id ? 'on' : ''}" onclick="tabGo('${id}')" aria-label="${label}"${active === id ? ' aria-current="page"' : ''}>${icon ? ic(active === id ? icon + '-f' : icon) : mascot(26)}</button>`;
-    return `<nav class="tabbar">${t('home', 'mic', 'Talk')}${t('subjects', 'folder', 'Subjects')}${t('todos', 'list', 'To-dos')}${t('calendar', 'cal', 'Calendar')}${t('ask', '', 'Ask')}</nav>`;
+    // The gray pill glides from the previously selected tab to this one.
+    const to = TABS.indexOf(active);
+    const from = lastTab < 0 ? to : lastTab;
+    lastTab = to;
+    return `<nav class="tabbar"><span class="tabpill" style="--from:${from};--to:${to}"></span>${t('home', 'mic', 'Talk')}${t('subjects', 'folder', 'Subjects')}${t('todos', 'list', 'To-dos')}${t('calendar', 'cal', 'Calendar')}${t('ask', '', 'Ask')}</nav>`;
 }
 const profileBtn = () =>
     `<button class="avatar tap" onclick="go('profile')" aria-label="Profile">${ic('user')}</button>`;
@@ -403,6 +433,8 @@ function render() {
     stopWaveIfLeaving();
     const fn = screens[state.screen] || screens.home;
     app.innerHTML = fn(state.params);
+    if (navAnim) app.firstElementChild?.classList.add('anim-' + navAnim);
+    navAnim = '';
     const sc = app.querySelector('.scroll');
     if (sc) sc.scrollTop = 0;
     afterRender[state.screen]?.(state.params);
@@ -735,6 +767,7 @@ function todoRow(x) {
     <button class="tick" onclick="toggleTodo('${nid}','${x.id}')" aria-label="${x.done ? 'Mark as not done' : 'Mark as done'}">${x.done ? ic('ok') : ''}</button>
     <span class="grow"><span class="t">${esc(x.title)}</span>
       ${x.noteId ? `<button class="s src" onclick="go('note',{id:'${x.noteId}'})">${esc(x.subject)} · ${esc(x.noteTitle)}</button>` : ''}</span>
+    ${!x.done && /\b(e-?mail|message|reply|write to)\b/i.test(x.title) ? `<button class="chip" onclick="draftFromTodo(${esc(JSON.stringify(x.title))})">Draft it</button>` : ''}
     <button class="iconbtn rm" onclick="removeTodo('${nid}','${x.id}')" aria-label="Remove">${ic('close')}</button>
   </div>`;
 }
@@ -928,9 +961,53 @@ function msgHTML(m, noteId) {
         !srcs.length && /didn.t mention|doesn.t mention|not in (your|this) note/i.test(m.text || '');
     return `<div class="msg-a">${mascot(28)}<div class="grow">
     <div class="atext">${esc(m.text)}</div>
+    ${m.email ? mailCard(m.email) : ''}
     <div class="arow">${srcs.map(s => `<button class="chip" onclick="go('note',{id:'${s.id}'})">${ic('note')}Source: ${noteId ? 'this note' : `${esc(s.title)} · ${esc(noteDay(iso(new Date(s.createdAt))))}`}</button>`).join('')}
       ${miss ? `<button class="chip line" onclick="startRecording()">${ic('mic')}Record note</button>` : `<button class="spk" onclick="toggleSpeak(${esc(JSON.stringify(m.text))})" aria-label="Listen">${ic('speaker')}</button>`}</div>
   </div></div>`;
+}
+/* Email drafts: Untangle writes, you check and send from Gmail (it never sends by itself). */
+const drafts = {};
+function mailCard(d) {
+    return `<div class="mailcard">
+    <label class="mrow"><span>To</span><input type="email" inputmode="email" autocomplete="email" placeholder="name@school.edu.ph" value="${esc(d.to)}" oninput="draftSet('${d.id}','to',this.value)"></label>
+    <label class="mrow"><span>Subject</span><input value="${esc(d.subject)}" oninput="draftSet('${d.id}','subject',this.value)"></label>
+    <textarea rows="9" aria-label="Email body" oninput="draftSet('${d.id}','body',this.value)">${esc(d.body)}</textarea>
+    <div class="mbtns"><button class="btn mid" onclick="openGmail('${d.id}')">${ic('send')}Open in Gmail</button><button class="btn soft mid" onclick="copyDraft('${d.id}')">Copy</button></div>
+    <button class="link small" style="margin-top:10px;color:var(--ink2)" onclick="openMailApp('${d.id}')">Use another mail app</button>
+  </div>`;
+}
+function draftSet(id, k, v) {
+    if (drafts[id]) drafts[id][k] = v;
+}
+const enc = encodeURIComponent;
+function openGmail(id) {
+    const d = drafts[id];
+    if (!d) return;
+    // Gmail's compose window, pre-filled. You review it there and press Send yourself.
+    const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(d.to.trim())}&su=${enc(d.subject)}&body=${enc(d.body)}`;
+    window.open(url, '_blank', 'noopener');
+    toast('Opening Gmail. Check it, then tap Send.');
+}
+function openMailApp(id) {
+    const d = drafts[id];
+    if (!d) return;
+    location.href = `mailto:${d.to.trim().replace(/\s+/g, '')}?subject=${enc(d.subject)}&body=${enc(d.body)}`;
+}
+async function copyDraft(id) {
+    const d = drafts[id];
+    if (!d) return;
+    try {
+        await navigator.clipboard.writeText(`Subject: ${d.subject}\n\n${d.body}`);
+        toast('Copied');
+    } catch (e) {
+        toast("Couldn't copy on this browser");
+    }
+}
+// From a to-do like "Email Sir about my absence": jump to the chat and ask for a draft.
+function draftFromTodo(title) {
+    tabGo('ask');
+    ask('all', `Help me write an email: ${title}`);
 }
 afterRender.ask = afterRender.askNote = () => {
     const c = $('#chat');
@@ -949,6 +1026,7 @@ async function ask(key, text) {
     try {
         const res = await answerQuestion(key === 'all' ? null : key, text, history);
         Object.assign(pending, { pending: false, text: res.answer, sources: res.sources });
+        if (res.email) pending.email = drafts[(res.email.id = uid())] = res.email;
     } catch (e) {
         Object.assign(pending, {
             pending: false,
@@ -1562,6 +1640,7 @@ function saveNote(out, transcript) {
     setTimeout(() => {
         history_.length = 0;
         history_.push({ screen: 'home', params: {} });
+        navAnim = 'fade';
         go('note', { id: n.id, fresh: 1 }, false);
     }, 900);
 }
@@ -1630,7 +1709,8 @@ const ASK_SYSTEM = `You are Untangle, a warm, upbeat companion for a college stu
 - If they sound really distressed or mention hurting themselves, be gentle and take it seriously, and encourage them to reach out to someone they trust or the NCMH Crisis Hotline (1553).
 - Plain text only: no emojis or emoticons, no markdown headers or bold. Say dates like "Friday, Dec 4".
 - "Quiz me": ask 3 short questions, then the answers at the end. "Make a checklist": use "☐" items.
-Reply with JSON only: {"answer": "...", "sources": ["note id", ...]}. List only the ids of notes you actually used (usually none).`;
+- Emails: when they want to write, draft or reply to an email (e.g. to a prof, org or classmate), also return "email" with the draft. Write it in clear, polite English even if they asked in Taglish. For profs, be respectful ("Good day, Sir/Ma'am ..."), brief and specific, and sign off with the student's name. Only fill "to" with an address they actually gave you; never invent one. Keep "answer" to one short line like "Here's a draft. Check it, then open it in Gmail." If they ask for changes to a draft, return the whole updated email.
+Reply with JSON only: {"answer": "...", "sources": ["note id", ...], "email": {"to": "", "subject": "...", "body": "..."}}. List only the ids of notes you actually used (usually none). Leave out "email" unless they want an email.`;
 // Safety net in case the AI uses emojis anyway. Keeps "•" and "☐" list markers.
 const noEmoji = t =>
     String(t)
@@ -1672,7 +1752,12 @@ ${typed.length ? `To-dos they typed in: ${JSON.stringify(typed)}` : ''}`;
     const turns = history
         .filter(m => !m.pending && m.text)
         .slice(-12)
-        .map(m => ({ role: m.role === 'q' ? 'user' : 'assistant', content: m.text }));
+        .map(m => ({
+            role: m.role === 'q' ? 'user' : 'assistant',
+            content: m.email
+                ? `${m.text}\n\n[Email draft]\nTo: ${m.email.to}\nSubject: ${m.email.subject}\n\n${m.email.body}`
+                : m.text,
+        }));
     while (turns.length && turns[0].role !== 'user') turns.shift();
     const raw = await claude(q, system, 900, turns);
     let out;
@@ -1682,15 +1767,34 @@ ${typed.length ? `To-dos they typed in: ${JSON.stringify(typed)}` : ''}`;
         out = { answer: raw.trim() }; // a plain-text reply is fine too
     }
     const valid = new Set(notes.map(n => n.id));
+    const e = out.email;
     return {
         answer: noEmoji(out.answer || '') || '…',
         sources: (out.sources || []).filter(id => valid.has(id)),
+        email:
+            e && (e.subject || e.body)
+                ? {
+                      to: String(e.to || '').trim(),
+                      subject: noEmoji(e.subject || ''),
+                      body: noEmoji(e.body || ''),
+                  }
+                : null,
     };
 }
 function localAnswer(notes, q) {
     return new Promise(res =>
         setTimeout(() => {
             const ql = q.toLowerCase();
+            if (/\be-?mail\b/.test(ql))
+                return res({
+                    answer: "I'm offline, so here's a starter draft. Fill in the details, then open it in Gmail.",
+                    sources: [],
+                    email: {
+                        to: '',
+                        subject: 'Quick question',
+                        body: `Good day, Sir/Ma'am,\n\nI hope you're doing well. I'm writing to ...\n\nThank you,\n${S().name}`,
+                    },
+                });
             if (/due|deadline|this week|quiz|exam/.test(ql)) {
                 const end = iso(addDays(today(), 7));
                 const ds = notes

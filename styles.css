@@ -219,6 +219,38 @@ svg.mascot {
     flex: none;
     overflow: visible;
 }
+/* Idle mascot video: SVG shows until the video is playing, then the video takes over */
+.mvid {
+    position: relative;
+    display: block;
+    flex: none;
+}
+.mvid > video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: transparent;
+    border: 0;
+    outline: 0;
+    pointer-events: none;
+    opacity: 0;
+}
+.mvid.on > video {
+    opacity: 1;
+}
+.mvid.on > svg {
+    visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+    .mvid > video {
+        display: none;
+    }
+    .mvid.on > svg {
+        visibility: visible;
+    }
+}
 .tap {
     transition: transform 0.08s;
 }
@@ -386,9 +418,66 @@ svg.mascot {
     display: grid;
     place-items: center;
     color: var(--ink);
+    position: relative;
+    z-index: 1;
+    transition: transform 0.12s;
 }
-.tab.on {
+.tab:active {
+    transform: scale(0.9);
+}
+/* the soft-gray pill behind the selected tab; slides between tabs */
+.tabpill {
+    position: absolute;
+    left: 8px;
+    top: 7px;
+    width: calc((100% - 16px) / 5);
+    height: 56px;
+    border-radius: 28px;
     background: var(--soft);
+    transform: translateX(calc(var(--to) * 100%));
+    animation: pillmove 0.32s cubic-bezier(0.3, 0.9, 0.3, 1);
+}
+@keyframes pillmove {
+    from {
+        transform: translateX(calc(var(--from) * 100%));
+    }
+}
+
+/* screen transitions (the tab bar itself stays put) */
+.anim-fwd > :not(.tabbar) {
+    animation: inright 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.anim-back > :not(.tabbar) {
+    animation: inleft 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.anim-tab > :not(.tabbar) {
+    animation: fadeup 0.26s ease-out;
+}
+.anim-fade > :not(.tabbar) {
+    animation: fadein 0.3s ease-out;
+}
+@keyframes inright {
+    from {
+        opacity: 0;
+        transform: translateX(28px);
+    }
+}
+@keyframes inleft {
+    from {
+        opacity: 0;
+        transform: translateX(-28px);
+    }
+}
+@keyframes fadeup {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+}
+@keyframes fadein {
+    from {
+        opacity: 0;
+    }
 }
 .tab svg.i {
     width: 24px;
@@ -1101,6 +1190,60 @@ input.field.inl {
     50% {
         opacity: 0.2;
     }
+}
+
+/* email draft card (it's something you type in, so it gets a box) */
+.mailcard {
+    margin-top: 12px;
+    padding: 4px 14px 14px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+}
+.mrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+}
+.mrow span {
+    width: 56px;
+    flex: none;
+    color: var(--ink2);
+}
+.mrow input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: none;
+}
+.mailcard textarea {
+    display: block;
+    width: 100%;
+    min-height: 180px;
+    margin: 10px 0 12px;
+    padding: 0;
+    border: 0;
+    outline: none;
+    resize: vertical;
+    background: none;
+    font-size: 15px;
+    line-height: 1.5;
+}
+.mbtns {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+}
+.mbtns .btn.soft {
+    padding: 0 18px;
+}
+.mbtns svg.i {
+    width: 18px;
+    height: 18px;
 }
 
 /* B7 nudge */
