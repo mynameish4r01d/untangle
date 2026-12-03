@@ -16,7 +16,7 @@ const esc = s =>
 /* ---------- mascot ----------
    Black rounded triangle, two white pill eyes, no pupils. viewBox 0 0 200 200.
    mascot(size, mood): moods only show at 48px and up; smaller always uses the default. */
-const M_INK = '#111';
+const M_INK = 'var(--accent)'; // the student's chosen color, set by paintMascot()
 const mBody = (tf = '') =>
     `<polygon points="100,54 40,160 160,160" fill="${M_INK}" stroke="${M_INK}" stroke-width="64" stroke-linejoin="round"${tf ? ` transform="${tf}"` : ''}/>`;
 const mPill = (cx, cy, w, h, rot) =>
@@ -83,12 +83,40 @@ const idleVideoOK = () => {
     if (iOS || safari) return false;
     return !!document.createElement('video').canPlayType?.('video/webm; codecs="vp9"');
 };
-function mascot(size = 24, mood = 'default', cls = '') {
+// Tangee's video for the big spots (Talk it out, recording, untangling, settings), one per mascot color. It has a white background, which the "solid"
+// style blends into the page, so it also plays on Safari. (Not precached in sw.js: Safari needs Range replies.)
+const tangeeVideo = () => `assets/tangee-${S().mascotColor.slice(1)}.mp4`;
+function mascot(size = 24, mood = 'default', cls = '', video) {
     if (size < 48 || !MOODS[mood]) mood = 'default';
     const svg = `<svg class="mascot m-${mood} ${cls}" width="${size}" height="${size}" viewBox="0 0 200 200" aria-hidden="true">${MOODS[mood]()}</svg>`;
-    if (size < 48 || mood !== 'default' || !idleVideoOK()) return svg;
-    return `<span class="mascot mvid ${cls}" style="width:${size}px;height:${size}px" aria-hidden="true">${svg}<video src="${IDLE_VIDEO}" autoplay loop muted playsinline preload="auto" disablepictureinpicture disableremoteplayback tabindex="-1" onplaying="this.parentNode.classList.add('on')" onerror="this.remove()"></video></span>`;
+    if (size < 48 || mood !== 'default') return svg;
+    video ??= idleVideoOK() && IDLE_VIDEO;
+    if (!video) return svg;
+    return `<span class="mascot mvid ${cls}" style="width:${size}px;height:${size}px" aria-hidden="true">${svg}<video src="${video}" autoplay loop muted playsinline preload="auto" disablepictureinpicture disableremoteplayback tabindex="-1" onplaying="this.parentNode.classList.add('on')" onerror="this.remove()"></video></span>`;
 }
+const tangee = () => mascot(140, 'default', 'solid', tangeeVideo());
+// Recording and untangling share one Tangee, so the video keeps playing when those screens redraw.
+let sharedTangee;
+function keepTangee() {
+    const now = app.querySelector('.solid'),
+        src = x => x?.querySelector('video')?.src;
+    if (!src(now)) return;
+    if (src(sharedTangee) === src(now)) {
+        now.replaceWith(sharedTangee);
+        sharedTangee.querySelector('video').play().catch(() => {});
+    } else sharedTangee = now;
+}
+// Tap a big Tangee and it wiggles
+app.addEventListener('click', e => {
+    const t = e.target.closest('.mascot');
+    if (!t || t.closest('button') || t.getBoundingClientRect().width < 48) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const to = (deg, x = 1, y = 1) => ({ transform: `rotate(${deg}deg) scale(${x}, ${y})`, transformOrigin: '50% 95%' });
+    t.animate([to(0), to(0, 1.1, 0.88), to(-10, 0.96, 1.05), to(9), to(-6), to(3), to(0)], {
+        duration: 700,
+        easing: 'ease-in-out',
+    });
+});
 function cheer() {
     const el = document.createElement('div');
     el.className = 'cheer';
@@ -171,7 +199,14 @@ const relDay = s => {
 };
 
 /* ---------- storage ---------- */
-const KEY = 'untangle.v1';
+// Simulated data lives under its own key, so the student's real notes are never touched.
+// If that key exists, the simulation is on.
+const SIM_KEY = 'untangle.sim';
+let KEY = 'untangle.v1';
+try {
+    if (localStorage.getItem(SIM_KEY)) KEY = SIM_KEY;
+} catch (e) {}
+const simOn = () => KEY === SIM_KEY;
 // Your Cloudflare Worker address (public, safe to commit). The API keys live there as secrets.
 const API_URL = 'https://untangle-api.harold-untangle.workers.dev';
 const AI = () => !API_URL.includes('YOUR-SUBDOMAIN');
@@ -184,6 +219,9 @@ const defaultSettings = {
     quiet: '10 PM – 7 AM',
     language: 'Taglish',
     localOnly: true,
+    learning: false,
+    packSubject: 'English',
+    mascotColor: '#111111',
     vocab: '',
 };
 function seed() {
@@ -265,22 +303,32 @@ function seed() {
         ],
     };
     return {
-        v: 3,
+        v: 5,
         settings: { ...defaultSettings },
         subjects: ['OPM 101', 'ENT 102', 'ENV 101', 'BA 103'],
         notes: [n2, n1, n0],
         todos: [],
+        packs: {},
+        wins: {},
     };
 }
 function emptyDB() {
-    return { v: 3, settings: { ...defaultSettings }, subjects: [], notes: [], todos: [] };
+    return {
+        v: 5,
+        settings: { ...defaultSettings },
+        subjects: [],
+        notes: [],
+        todos: [],
+        packs: {},
+        wins: {},
+    };
 }
 let db;
 try {
     db = JSON.parse(localStorage.getItem(KEY));
 } catch (e) {}
 if (!db || !db.notes) db = emptyDB();
-if (db.v !== 2 && db.v !== 3) {
+if (![2, 3, 4, 5].includes(db.v)) {
     const k = db.settings || {};
     db = emptyDB();
     ['vocab', 'name'].forEach(x => {
@@ -288,12 +336,22 @@ if (db.v !== 2 && db.v !== 3) {
     });
 } // one-time clean start for older versions
 if (db.v === 2) db.settings.demoMode = false;
-db.v = 3;
+db.v = 5;
+if (!db.packs) db.packs = {}; // learning packages and best scores (new in v4)
 delete db.settings.openaiKey;
 delete db.settings.claudeKey; // keys now live on the server, never in the browser
 db.settings = { ...defaultSettings, ...db.settings };
 if (!Array.isArray(db.todos)) db.todos = []; // to-dos typed in by hand (ones from recordings live on their note)
+if (!db.wins) {
+    // finished tasks, as { id: when } (new in v5). Start with what's already ticked off.
+    db.wins = {};
+    allTodos().forEach(x => x.done && (db.wins[x.id] = x.doneAt || x.createdAt || ''));
+    db.notes.forEach(n =>
+        (n.deadlines || []).forEach(d => d.done && (db.wins[d.id] = n.createdAt)),
+    );
+}
 if (db.settings.sttModel === 'gpt-4o-transcribe') db.settings.sttModel = 'gpt-transcribe';
+delete db.settings.grade; // learning packages no longer use grade levels
 const save = () => {
     try {
         localStorage.setItem(KEY, JSON.stringify(db));
@@ -301,6 +359,43 @@ const save = () => {
 };
 save();
 const S = () => db.settings;
+
+/* ---------- color mode ---------- */
+const MASCOT_COLORS = {
+    Black: '#111111',
+    Indigo: '#4C00FF',
+    Purple: '#A100FF',
+    Orange: '#FF9900',
+    Red: '#FF0000',
+};
+// Colors every mascot and filled box (buttons, progress bars...) at once. The idle video is black, so a filter (in index.html) turns its black
+// into the chosen color and keeps the white eyes.
+function paintMascot() {
+    const c = S().mascotColor,
+        rgb = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)),
+        light = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 > 150,
+        root = document.documentElement.style;
+    root.setProperty('--accent', c);
+    root.setProperty('--on-accent', light ? '#111111' : '#ffffff'); // white is unreadable on orange
+    root.setProperty('--mascot-tint', c === MASCOT_COLORS.Black ? 'none' : 'url(#mtint)');
+    ['R', 'G', 'B'].forEach((ch, i) =>
+        $('#mtint feFunc' + ch)?.setAttribute('tableValues', `${rgb[i] / 255} 1`),
+    );
+}
+paintMascot();
+function setMascotColor(c) {
+    if (c === S().mascotColor) return;
+    setS('mascotColor', c, true); // no redraw, so the page stays put
+    paintMascot();
+    const v = app.querySelector('.solid video');
+    if (v) {
+        v.parentNode.classList.remove('on'); // the still Tangee covers the switch
+        v.src = tangeeVideo();
+    }
+    app.querySelectorAll('.swatch').forEach(b =>
+        b.setAttribute('aria-pressed', b.style.getPropertyValue('--c') === c),
+    );
+}
 
 /* ---------- helpers on data ---------- */
 const noteById = id => db.notes.find(n => n.id === id);
@@ -473,6 +568,7 @@ screens.home = () => {
     <p class="muted" style="margin:0 0 4px">${greet}, ${esc(S().name)}</p>
     <h1 class="display">What’s on your mind?</h1>
     ${quiet ? `<div class="li">${mascot(48, 'sleepy')}<span class="small muted">Quiet hours. I’ll hold nudges until ${esc(quiet)}.</span></div>` : ''}
+    ${simOn() ? `<div class="li"><span class="small grow"><b>Showing simulated data.</b> Your own notes are safe.</span><button class="link" onclick="toggleSim()">Turn off</button></div>` : ''}
     ${S().demoMode ? `<div class="li"><span class="small grow"><b>Demo mode is on.</b> Recording uses the sample.</span><button class="link" onclick="setMode(false)">Go live</button></div>` : ''}
     ${up.length ? `<div class="label row between"><span>Coming up</span><button class="link" onclick="tabGo('calendar')">See all</button></div>${up.map((x, i) => itemRow(x, i === 0)).join('')}` : ''}
     <div class="recwrap">
@@ -505,7 +601,7 @@ function itemRow(x, urgent) {
 screens.recording = () => `<div class="screen"><div class="scroll recscreen">
     <div class="topbar"><button class="iconbtn" onclick="cancelRecording()" aria-label="Cancel">${ic('close')}</button></div>
     <div class="recmid">
-      <div id="recMascot">${mascot(150, 'listening')}</div>
+      <div id="recMascot">${tangee()}</div>
       <div class="timer" id="timer">00:00</div>
       <canvas id="wave" width="640" height="120" aria-hidden="true"></canvas>
       <div class="live" id="live"></div>
@@ -514,13 +610,13 @@ screens.recording = () => `<div class="screen"><div class="scroll recscreen">
   </div></div>`;
 
 /* Processing */
+afterRender.recording = afterRender.processing = keepTangee;
 screens.processing = p => {
     const st = p.step || 0;
     const row = (i, text) =>
         `<div class="step ${st === i ? 'on' : st > i ? 'done' : ''}">${st > i ? `<span class="check">${ic('ok')}</span>` : st === i ? '<span class="spin"></span>' : '<span class="pend"></span>'}<span>${text}</span></div>`;
-    const mood = p.error ? 'confused' : st >= 3 ? 'happy' : 'thinking';
     return `<div class="screen"><div class="scroll procscreen">
-    <div class="procmascot">${mascot(120, mood)}</div>
+    <div class="procmascot">${p.error ? mascot(140, 'confused') : st >= 3 ? mascot(140, 'happy') : tangee()}</div>
     <h1 style="text-align:center">${st >= 3 ? 'All untangled' : 'Untangling…'}</h1>
     <p class="muted" style="margin:6px 0 0;text-align:center">${p.seconds ? `${p.seconds} seconds of thoughts` : 'Working on it'}</p>
     <div class="steps">${row(0, 'Turning your voice into text')}${row(1, 'Removing fillers and fixing corrections')}${row(2, 'Filing it and finding deadlines')}</div>
@@ -613,6 +709,8 @@ function saveEdit(id) {
         .value.split('\n')
         .map(s => s.replace(/^[-•*]\s*/, '').trim())
         .filter(Boolean);
+    // its learning packages no longer match
+    Object.keys(db.packs).forEach(k => k.split(':')[1] === id && delete db.packs[k]);
     save();
     go('note', { id }, false);
     toast('Saved');
@@ -778,6 +876,7 @@ screens.todos = () => {
         .sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
     return `<div class="screen"><div class="scroll">
     <div class="topbar page"><span></span>${profileBtn()}</div><h1>To-dos</h1><p class="sub">Things you said you’d do</p>
+    ${winCard()}
     <form class="addrow" onsubmit="addManualTodo();return false">
       <input class="field" id="todoInput" placeholder="Add a to-do…" autocomplete="off" enterkeyhint="done">
       <button class="btn soft sm" style="height:48px" aria-label="Add">${ic('plus')}</button>
@@ -806,9 +905,11 @@ function toggleTodo(nid, id) {
     if (!x) return;
     x.done = !x.done;
     x.doneAt = x.done ? new Date().toISOString() : '';
+    if (x.done) db.wins[id] = x.doneAt;
+    else delete db.wins[id];
     save();
     rerender();
-    if (x.done) cheer();
+    if (x.done) winPop(x.title);
 }
 function removeTodo(nid, id) {
     if (nid) {
@@ -826,6 +927,157 @@ function addTodo(nid, id) {
     toast('Added to your to-dos');
     rerender();
 }
+
+/* Achievements: every finished task counts, and some totals earn a badge.
+   db.wins keeps the count, so removing a finished to-do or its note never takes progress away. */
+const BADGES = [
+    { n: 1, name: 'First step' },
+    { n: 3, name: 'Warming up' },
+    { n: 5, name: 'On a roll' },
+    { n: 10, name: 'In the zone' },
+    { n: 25, name: 'Untangled' },
+    { n: 50, name: 'Unstoppable' },
+];
+const winCount = () => Object.keys(db.wins).length;
+const nextBadge = () => BADGES.find(b => b.n > winCount());
+const tasks = n => `${n} task${n === 1 ? '' : 's'}`;
+const winBar = (n, of, label = 'Tasks done') =>
+    `<span class="winbar" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="${of}" aria-valuenow="${n}"><i style="--from:${(Math.max(0, n - 1) / of) * 100}%;width:${(n / of) * 100}%"></i></span>`;
+const badgeTile = (b, earned) => `<span class="badge ${earned ? 'on' : ''}">${b.n}</span>`;
+
+// Progress toward the next badge, shown on To-dos
+function winCard() {
+    const n = winCount(),
+        next = nextBadge();
+    return `<button class="wincard tap" onclick="go('achievements')">
+      <span class="row between"><b>${next ? `Next badge: ${next.name}` : 'All badges earned'}</b><span class="small muted">${next ? `${n} of ${next.n}` : `${tasks(n)} done`}</span></span>
+      ${next ? winBar(n, next.n) : ''}</button>`;
+}
+// Pops up each time a task is finished. Tap it to see all badges.
+let winT;
+function winPop(title) {
+    const n = winCount(),
+        earned = BADGES.find(b => b.n === n),
+        goal = earned || nextBadge();
+    app.querySelector('.winpop')?.remove();
+    const b = document.createElement('button');
+    b.className = 'banner winpop';
+    b.innerHTML = `${earned ? badgeTile(earned, true) : mascot(56, 'celebrate')}
+    <span class="grow"><span class="t">${earned ? `New badge: ${earned.name}` : 'Nice, that’s done!'}</span>
+      <span class="s">${esc(title)}</span>
+      ${goal ? `${winBar(n, goal.n)}<span class="s">${earned ? `${tasks(n)} done` : `${n} of ${goal.n} to ${goal.name}`}</span>` : `<span class="s">${tasks(n)} done</span>`}</span>`;
+    b.onclick = () => go('achievements');
+    app.appendChild(b);
+    clearTimeout(winT);
+    winT = setTimeout(() => b.remove(), earned ? 5000 : 3000);
+    if (earned) cheer();
+}
+screens.achievements = () => {
+    const n = winCount(),
+        next = nextBadge(),
+        days = Object.values(db.wins).map(w => (w ? iso(new Date(w)) : '')),
+        monday = iso(mondayOf(today())),
+        stat = (v, label) => `<div><b>${v}</b><span class="small muted">${label}</span></div>`;
+    return `<div class="screen"><div class="scroll">
+    <div class="topbar">${backBtn()}</div>
+    <h1>Achievements</h1>
+    <div class="nextbadge">${next ? badgeTile(next, false) : mascot(64, 'celebrate')}<div class="grow">${
+        next
+            ? `<span class="small muted">Next badge</span><div class="row between"><b>${next.name}</b><span class="small muted">${n} of ${next.n}</span></div>${winBar(n, next.n)}`
+            : '<b>You earned every badge!</b>'
+    }</div></div>
+    <div class="label row between"><span>Badges</span><span>${BADGES.filter(b => b.n <= n).length} of ${BADGES.length}</span></div>
+    <div class="badges">${BADGES.map(b => `<div>${badgeTile(b, b.n <= n)}<b class="small">${b.name}</b><span class="tiny">${b.n <= n ? 'Earned' : `Finish ${tasks(b.n)}`}</span></div>`).join('')}</div>
+    <div class="label">Tasks done</div>
+    <div class="winstats">${stat(days.filter(d => d === iso(today())).length, 'Today')}${stat(days.filter(d => d >= monday).length, 'This week')}${stat(n, 'All time')}</div>
+  </div><div class="askdock"><button class="btn" onclick="openRecap()">${ic('play')}Play my recap</button></div></div>`;
+};
+
+/* Recap: full-screen slides about how the student has used the app. Tap right for next, left for back. */
+function openRecap() {
+    if (!db.notes.length && !winCount()) return toast('Record a note or finish a task first');
+    go('recap', { i: 0 });
+}
+// The most common values in a list, as [value, count], biggest first
+const topOf = list =>
+    Object.entries(list.reduce((m, x) => ({ ...m, [x]: (m[x] || 0) + 1 }), {})).sort(
+        (a, b) => b[1] - a[1],
+    );
+const recapBig = (top, n, text) =>
+    `<p>${top}</p><div class="rbig">${n.toLocaleString('en-US')}</div><p>${text}</p>`;
+const recapLine = (k, v) => `<div class="row between"><span>${k}</span><b>${v}</b></div>`;
+const recapBars = (list, label) =>
+    `<div class="rsubs">${list.map(([name, n]) => `<div><span class="row between"><b>${esc(name)}</b><span>${label(n)}</span></span><i style="width:${(n / list[0][1]) * 100}%"></i></div>`).join('')}</div>`;
+function recapSlides() {
+    const notes = db.notes,
+        won = winCount(),
+        times = n => `${n} time${n === 1 ? '' : 's'}`,
+        when = Object.values(db.wins).filter(Boolean),
+        since = [...notes.map(n => n.createdAt), ...when].sort()[0],
+        words = notes.reduce((t, n) => t + (n.transcript || '').split(/\s+/).filter(Boolean).length, 0),
+        subjects = topOf(notes.map(n => n.subject).filter(x => x !== 'Unsorted')).slice(0, 4),
+        [bestDay] = topOf(when.map(w => new Date(w).toLocaleDateString('en-US', { weekday: 'long' }))),
+        badges = BADGES.filter(b => b.n <= won),
+        badge = badges[badges.length - 1];
+    const slides = [
+        `${mascot(170, 'happy')}<h1>${esc(S().name)}, look how far you’ve come</h1>${since ? `<p>Your recap since ${new Date(since).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}</p>` : ''}`,
+    ];
+    if (notes.length)
+        slides.push(
+            recapBig('You talked it out', notes.length, `${notes.length === 1 ? 'time' : 'times'}. That’s ${words.toLocaleString('en-US')} words you didn’t have to keep in your head.`),
+        );
+    if (subjects.length)
+        slides.push(
+            `<p>Most on your mind</p><h1>${esc(subjects[0][0])}</h1>${recapBars(subjects, times)}`,
+        );
+    if (won)
+        slides.push(
+            recapBig('You finished', won, `${won === 1 ? 'task' : 'tasks'}.${bestDay && won > 2 ? ` ${bestDay[0]} was your best day.` : ''}`),
+        );
+    if (badge)
+        slides.push(
+            `${mascot(150, 'celebrate')}<p>Your top badge</p><h1>${badge.name}</h1><p>${badges.length} of ${BADGES.length} badges earned</p>`,
+        );
+    slides.push(
+        `<h1>That’s you, untangled</h1><div class="rsum">${recapLine('Notes', notes.length)}${subjects.length ? recapLine('Top subject', esc(subjects[0][0])) : ''}${recapLine('Tasks done', won)}${badge ? recapLine('Top badge', badge.name) : ''}</div><button class="btn" onclick="back()">Done</button>`,
+    );
+    return slides;
+}
+// The same kind of recap, for learning packages
+const LEARNER = { English: 'Word explorer', Math: 'Number explorer', Science: 'World explorer' };
+function learnSlides() {
+    const done = finishedPacks(),
+        right = done.reduce((t, p) => t + p.best, 0),
+        perfect = done.filter(p => p.best === p.quiz.length).length,
+        subjects = topOf(done.map(p => p.subject)).slice(0, 4),
+        top = subjects[0][0],
+        title = LEARNER[top] || 'Note explorer',
+        packs = n => `${n} package${n === 1 ? '' : 's'}`;
+    return [
+        `${mascot(170, 'happy')}<h1>${esc(S().name)}, look what you’ve learned</h1><p>Your learning recap</p>`,
+        recapBig('You finished', done.length, `learning package${done.length === 1 ? '' : 's'}.`),
+        `<p>Your learner type</p><h1>${title}</h1>${recapBars(subjects, packs)}`,
+        ...(right
+            ? [recapBig('You got', right, `${right === 1 ? 'answer' : 'answers'} right.${perfect ? ` ${packs(perfect)} with a perfect score!` : ''}`)]
+            : []),
+        `<h1>That’s your learning, untangled</h1><div class="rsum">${recapLine('Finished', packs(done.length))}${recapLine('Top subject', esc(top))}${recapLine('Right answers', right)}${recapLine('Perfect scores', perfect)}</div><button class="btn" onclick="back()">Done</button>`,
+    ];
+}
+screens.recap = p => {
+    const slides = p.learn ? learnSlides() : recapSlides(),
+        to = i => `go('recap',{i:${i},learn:${!!p.learn}},false)`,
+        last = slides.length - 1,
+        dark = p.i % 2 && !slides[p.i].includes('class="mascot'); // the mascot is black, so it needs a light slide
+    return `<div class="screen recap ${dark ? 'dark' : ''}">
+    <div class="rprog" role="img" aria-label="Slide ${p.i + 1} of ${slides.length}">${slides.map((_, k) => `<i class="${k <= p.i ? 'on' : ''}"></i>`).join('')}</div>
+    ${p.i ? `<button class="rnav prev" onclick="${to(p.i - 1)}" aria-label="Previous"></button>` : ''}
+    ${p.i < last ? `<button class="rnav next" onclick="${to(p.i + 1)}" aria-label="Next"></button>` : ''}
+    <button class="iconbtn rclose" onclick="back()" aria-label="Close">${ic('close')}</button>
+    <div class="rbody" aria-live="polite">${slides[p.i]}</div>
+    ${p.i ? '' : '<p class="small rhint">Tap to continue</p>'}
+  </div>`;
+};
+afterRender.recap = () => (app.querySelector('.rnav.next') || app.querySelector('.rbody .btn')).focus(); // so Enter moves on
 
 /* B9 Calendar (weeks start on Monday) */
 const mondayOf = d => addDays(d, -((d.getDay() + 6) % 7));
@@ -912,9 +1164,10 @@ function nudgeSnooze() {
 function nudgeDone(nid, id) {
     const { d } = findItem(nid, id);
     d.done = true;
+    db.wins[id] = new Date().toISOString();
     save();
     tabGo('home');
-    cheer();
+    winPop(d.title);
 }
 
 /* B6 Ask (everything) and B6a Ask this note */
@@ -931,13 +1184,44 @@ function askScreen(noteId) {
     return `<div class="screen ask"><div class="scroll" id="chat">
     ${n ? `<div class="topbar">${backTitle(n.title)}${profileBtn()}</div><h1>Ask about this note</h1>` : `<div class="topbar page"><span></span>${profileBtn()}</div><h1>Talk it out</h1>`}
     <p class="sub">${n ? 'Anything about this note: explain it, quiz you, plan it' : 'Ask me anything. I know your notes too.'}</p>
-    <div id="msgs">${msgs.length ? '' : `<div class="msg-a">${mascot(28)}<div class="grow"><div class="atext">${n ? `What do you want to do with “${esc(n.title)}”?` : `Hi ${esc(S().name)}! What’s on your mind? Ask me anything: what’s due, what Sir said in class, how to start that report, or just how your day’s going.`}</div></div></div>`}${msgs.map(m => msgHTML(m, noteId)).join('')}</div>
+    <div id="msgs">${n ? (msgs.length ? '' : `<div class="msg-a">${mascot(28)}<div class="grow"><div class="atext">What do you want to do with “${esc(n.title)}”?</div></div></div>`) : helloHTML(!msgs.length)}${msgs.map(m => msgHTML(m, noteId)).join('')}</div>
   </div>
   <div class="askdock">
     <div class="chips">${chipsList.map(c => `<button class="chip line tap" onclick="ask('${key}', this.textContent)">${esc(c)}</button>`).join('')}</div>
     <div class="askbox"><input id="askIn" placeholder="${n ? 'Ask about this note…' : 'Say anything…'}" oninput="askBtnState()" onkeydown="if(event.key==='Enter')ask('${key}',this.value)"><button class="mic" id="askMic" onclick="askGo('${key}')" aria-label="Ask by voice">${ic('mic')}</button></div>
   </div>
   ${tabbar('ask')}</div>`;
+}
+// Tangee's greeting in "Talk it out": big and centered until the student starts talking, then the first chat message.
+const helloHTML = hero =>
+    `<div id="hello" class="${hero ? 'hero' : 'msg-a'}">${hero ? tangee() : mascot(28)}<div class="atext">Hi ${esc(S().name)}! What’s on your mind?</div></div>`;
+// Runs change() (which puts the greeting in its chat spot) and glides Tangee there from the center.
+function settleHello(change) {
+    const old = $('#hello.hero');
+    if (!old || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
+    const [m, t] = [...old.children].map(x => x.getBoundingClientRect());
+    change();
+    const now = $('#hello');
+    if (!now) return;
+    const [face, text] = now.children,
+        f = face.getBoundingClientRect(),
+        x = text.getBoundingClientRect(),
+        opts = { duration: 550, easing: 'cubic-bezier(.3, 0, .1, 1)', fill: 'backwards' },
+        mid = r => [r.left + r.width / 2, r.top + r.height / 2],
+        [mx, my] = mid(m),
+        [fx, fy] = mid(f);
+    face.animate(
+        [{ transform: `translate(${mx - fx}px, ${my - fy}px) scale(${m.width / f.width})` }, {}],
+        opts,
+    );
+    text.animate([{ opacity: 0, transform: `translateY(${t.top - x.top}px)` }, {}], opts);
+    [...now.parentNode.children].slice(1).forEach(el =>
+        el.animate([{ opacity: 0, transform: 'translateY(16px)' }, {}], {
+            ...opts,
+            duration: 350,
+            delay: 250,
+        }),
+    );
 }
 // One round button: voice when the box is empty, send when there's text.
 function askBtnState() {
@@ -1011,7 +1295,7 @@ function draftFromTodo(title) {
 }
 afterRender.ask = afterRender.askNote = () => {
     const c = $('#chat');
-    if (c) c.scrollTop = c.scrollHeight;
+    if (c && !$('#hello.hero')) c.scrollTop = c.scrollHeight;
 };
 
 async function ask(key, text) {
@@ -1022,7 +1306,7 @@ async function ask(key, text) {
     msgs.push({ role: 'q', text });
     const pending = { role: 'a', pending: true };
     msgs.push(pending);
-    render();
+    settleHello(render);
     try {
         const res = await answerQuestion(key === 'all' ? null : key, text, history);
         Object.assign(pending, { pending: false, text: res.answer, sources: res.sources });
@@ -1038,12 +1322,838 @@ async function ask(key, text) {
 }
 async function askVoice(key) {
     const btn = $('#askMic');
+    // Swap just the greeting: a full render would replace the mic button while it's recording.
+    const hello = hero => {
+        if (key === 'all' && $('#hello') && !chats.all.length) $('#hello').outerHTML = helloHTML(hero);
+    };
+    settleHello(() => hello(false));
     try {
         const text = await quickListen(btn);
-        if (text) ask(key, text);
+        if (text?.trim()) ask(key, text);
+        else hello(true);
+    } catch (e) {
+        hello(true);
+        toast(e.message);
+    }
+}
+
+/* Learning packages (turned on in Profile): flashcards, then a short quiz */
+// Ready-made packages work offline. Ones made from notes are saved in db.packs under 'note:<id>'.
+// Topics and skill codes follow DepEd's Functional Academics Package (K to 12 Transition Curriculum
+// for Learners with Disabilities). It is non-graded, so there are no grade levels. Codes are written
+// as printed in its tables; the questions are our own. One item per line:
+//   subject | title | skill codes                 starts a package
+//   question | answer                             flashcard
+//   question | right | wrong | wrong | why        quiz question
+//   activity                                      "Try it" step
+//   match | instruction | left=right | ...        puzzle: match the pairs
+//   order | instruction | first | second | ...    puzzle: tap in order
+//   sort | instruction | group: item, item | ...  puzzle: sort into groups
+const PACK_SUBJECTS = { English: 'EFP', Math: 'MFP', Science: 'SFP' };
+const READY_PACKS = `
+English|Talking about me|ol-1 ol-2 ol-4
+match|Match the parts to make sentences.|My name=is Ana.|I like=mangoes.|I am=happy.
+How do you tell someone your name?|Say “Hello, my name is…”
+How do you tell someone what you like?|Say “I like…”
+You meet someone new. What do you say?|“Hello, I am Ben.”|“Goodbye.”|“I am full.”|Say hello, then your name.
+Which one tells what you like?|“I like mangoes.”|“Where is my bag?”|“Sit down.”|“I like” tells what you enjoy.
+Your sister helps everyone. Which word describes her?|Helpful|Salty|Square|A helpful person helps others.
+Tell someone your name and one thing you like.
+English|Polite words|ol-5 ol-6
+match|What do you say?|Someone helps you=Thank you|You bump someone=Sorry|You meet someone=Hello|You are leaving=Goodbye
+When do you say “thank you”?|When someone helps you or gives you something.
+When do you say “sorry”?|When you hurt or bother someone.
+A friend gives you food. What do you say?|“Thank you.”|“Goodbye.”|“I’m sorry.”|We thank people who give us something.
+You want to leave the room. What do you ask?|“May I go out, please?”|“Go away.”|“You’re welcome.”|“May I” asks for permission.
+Someone says “Thank you.” What do you say?|“You’re welcome.”|“I’m sorry.”|“Good night.”|It is the polite answer to “thank you.”
+Say “thank you” to someone who helps you today.
+English|Sounds around us|apd-1 apd-2 apd-3
+match|Match each animal to its sound.|🐱=Meow|🐶=Woof|🐮=Moo|🐦=Tweet
+What sound does a cat make?|Meow.
+What letter makes the first sound in “ball”?|B
+Which one says “tweet”?|A bird|A dog|A cow|Birds tweet.
+Which word starts with the M sound?|Moon|Sun|Fish|Moon starts with M.
+You hear a fire alarm. What do you do?|Go outside calmly|Go to sleep|Hide under the bed|An alarm tells you to leave safely.
+Stay quiet and listen. Copy one sound you hear.
+English|Sounds in words|pa-2 pa-3 pa-4
+sort|Which letter does it start with?|B: Ball, Bag, Bed|S: Sun, Soap, Sock
+Do “sun” and “soap” start with the same sound?|Yes. Both start with the S sound.
+How many parts does “table” have?|Two: ta-ble.
+Which word starts like “ball”?|Bag|Cat|Sun|Ball and bag start with B.
+How many parts does “banana” have?|3|2|1|Ba-na-na has three parts.
+Which two words start with the same sound?|Dog and door|Cat and pen|Sun and map|Dog and door start with D.
+Say your name slowly. Clap once for each part.
+English|Listening and following|l-1 l-3 l-4
+order|“First stand, next clap, then sit.” Tap the steps in order.|Stand|Clap|Sit
+Why do we listen until the end?|So we know all the steps.
+What can you say if you did not understand?|“Please say that again.”
+“Get your bag, then close the door.” What do you do first?|Get your bag|Close the door|Sit down|“Then” tells you what comes next.
+Someone shouts “Stop!” What do you do?|Stop right away|Run faster|Keep walking|A loud “Stop!” can mean danger.
+“Tell Ana to bring water.” What do you tell Ana?|“Please bring water.”|“Please bring paper.”|“Please go home.”|Pass on the same message.
+Ask someone to give you two steps. Do them in order.
+English|Everyday words|0lf-1 0lf-4 0lf-7
+match|What do you need?|I am hungry=🍚|I am thirsty=💧|I am sleepy=🛏️|It is raining=☂️
+What can you say when you need someone?|“Help, please.”
+What can you say when you want food?|“I am hungry.”
+You are in danger. What do you shout?|“Help!”|“Welcome!”|“Eat!”|“Help!” tells people you need them.
+You are at the clinic. What do you tell the nurse?|“My head hurts.”|“How much is the fare?”|“One soap, please.”|Tell the nurse what you feel.
+You want to get off the jeepney. What do you say?|“Please stop here.”|“Good night.”|“I am hungry.”|It tells the driver where to stop.
+Pretend to buy something at a store with a partner.
+English|The alphabet|ak-1 ak-2 ak-3
+order|Tap the letters in order.|A|B|C|D|E
+What letter comes after A?|B
+What is the first letter of “mother”?|M
+What letter comes after C?|D|F|B|A, B, C, D.
+What is the first letter of “pencil”?|P|B|N|Pencil starts with P.
+Which one is a letter?|K|4|+|4 is a number and + is a sign.
+Find your name written on something. Point to its first letter.
+English|Reading short words|pwr-1 pwr-2 pwr-3
+match|Match each word to its picture.|cat=🐱|dog=🐶|sun=☀️|bed=🛏️
+What word do the letters P, E, N make?|Pen
+What word do the letters D, O, G make?|Dog
+What word do the letters C, A, T make?|Cat|Cut|Cot|The middle letter is A.
+Which word has the same middle sound as “hot”?|Dog|Cat|Pen|Hot and dog have the short O sound.
+Which word completes “I ___ a pen”?|have|the|is|I have a pen.
+Read three short words on labels or signs.
+English|Spelling|v-1 v-2 v-4
+order|Spell “hand” ✋.|H|A|N|D
+How do you spell “bed”?|B-E-D
+How do you spell “hand”?|H-A-N-D
+Which word names something you sleep on?|Bed|Bad|Bid|Bed has an E in the middle.
+Which word names an animal that meows?|Cat|Cot|Cut|Cat has an A in the middle.
+Your fingers are on your “ha__”. Which letters are missing?|nd|st|mp|H-A-N-D spells hand.
+Write “bed” on paper. Say each letter.
+English|Word meanings|vd-3 vd-4
+match|Match each word to its meaning.|unsafe=not safe|unhappy=not happy|teacher=someone who teaches|helpful=gives help
+What does “un” mean in “unhappy”?|Not.
+What is the root word of “helpful”?|Help.
+What does “unsafe” mean?|Not safe|Very safe|Safe again|“Un” means not.
+What is the root word of “teacher”?|Teach|Tea|Each|A teacher is someone who teaches.
+“The soup is scalding, so let it cool.” What does “scalding” mean?|Very hot|Very cold|Very sweet|“Let it cool” is the clue.
+Find a new word. Guess its meaning from the words around it.
+English|Building sentences|ga-3
+order|Make a sentence.|She|is|my|friend.
+What is a noun?|A word that names a person, place, animal or thing.
+What is a verb?|A word that shows an action, like “run”.
+Which one is a complete sentence?|The dog runs.|The big dog|Under the table|It tells who and what they do.
+What is the action word in “Ana eats rice”?|eats|Ana|rice|Eating is what Ana does.
+Which sentence is correct?|She is happy.|She are happy.|She am happy.|Use “is” with “she”.
+Say one sentence about what you did today.
+English|Parts of a book|bpk-1 bpk-3
+match|Match each part of a book.|Title=Name of the book|Pages=The parts you turn|Front cover=The outside front|Back cover=The outside back
+What is the front cover?|The outside front of a book.
+What is the title?|The name of the book.
+Where do you usually find the title?|Front cover|Last page|Middle page|The front cover shows the book’s name.
+What do you turn when you read a book?|Pages|Covers|Titles|The story continues on the next page.
+What is at the very back of a book?|Back cover|Title|First page|It protects the last pages.
+Get a book. Point to the front cover, title, pages and back cover.
+English|Understanding a story|rc-1 rc-2 rc-5
+order|Put the story in order.|Ben woke up.|Ben went to school.|Ben came home from school.|Ben went to bed.
+What is a character?|A person or animal in a story.
+What is the setting?|Where and when a story happens.
+“Ben ate rice. Then he went to school.” What did Ben eat?|Rice|Bread|Fish|The first sentence tells you.
+“Ben ate rice. Then he went to school.” What happened last?|He went to school|He ate rice|He went to sleep|“Then” shows what came next.
+“Dark clouds filled the sky.” What may happen next?|It may rain|It may get sunnier|The clouds may sing|Dark clouds often bring rain.
+Tell someone a short story. Say what happened first and last.
+English|Writing letters|w-1 w-2
+sort|Look at the lines in each letter.|Only straight: E, L, T|Has a curve: O, S, C
+What lines make the letter L?|Two straight lines.
+What kind of line makes the letter O?|A curved line.
+Which letter has only straight lines?|E|O|S|O and S are curved.
+Which letter has a curved line?|C|L|T|L and T have straight lines.
+Which letter has slanting lines?|V|L|H|The two lines of V lean.
+Trace the first letter of your name with your finger. Then write it.
+English|Writing sentences|ws-1 ws-2
+order|Make a sentence. End with a period.|We|eat|rice|.
+How does a sentence start?|With a capital letter.
+What goes at the end of a telling sentence?|A period.
+What goes at the end of a question?|Question mark|Period|Comma|A question mark shows you are asking.
+Which sentence is written correctly?|I like fish.|i like fish.|I like fish|It has a capital letter and a period.
+You want to thank a friend. What do you write?|“Thank you for your help.”|“Where is the bus?”|“Please open the door.”|The message should match your purpose.
+Write a short thank-you note to someone.
+Math|Numbers up to 20|nv-1 nv-2 nv-3 nv-4
+order|Tap from smallest to biggest.|3|8|12|19
+What number comes after 12?|13
+How do you write “eight” as a number?|8
+What number comes after 15?|16|14|17|Count 14, 15, 16.
+Which number is “eleven”?|11|12|10|Eleven is one more than ten.
+Which word means 20?|Twenty|Twelve|Two|Twenty is two tens.
+Count 10 spoons or pencils. Touch each one as you count.
+Math|Numbers up to 50|nv-5 nv-6 nv-8.1 nv-9
+order|Count by 10s.|10|20|30|40|50
+Count by 10s up to 50.|10, 20, 30, 40, 50
+What does the sign > mean?|More than.
+5, 10, 15. What comes next?|20|16|25|Add 5 each time.
+Which number is “thirty-five”?|35|53|30|It has 3 tens and 5 ones.
+Which one is true?|40 > 30|30 > 40|40 = 30|40 is more than 30.
+Count 30 small things. Put them in groups of 5.
+Math|Numbers up to 100|nv-10 nv-11 nv-11.1 nv-13
+match|Match each number.|64=6 tens and 4 ones|46=4 tens and 6 ones|90=9 tens|9=9 ones
+What is 64 made of?|6 tens and 4 ones.
+How do you write “ninety” as a number?|90
+What do 50 and 7 make?|57|75|12|5 tens and 7 ones is 57.
+Which number is “eighty-two”?|82|28|80|It has 8 tens and 2 ones.
+Which goes from smallest to biggest?|20, 45, 90|90, 45, 20|45, 20, 90|20 is the smallest and 90 is the biggest.
+Find a number on a page, sign or label. Read it out loud.
+Math|Numbers up to 1,000|nv-21 nv-21.1 nv-22.1 nv-23
+order|Tap from smallest to biggest.|100|250|500|980
+Count by 100s from 100 to 500.|100, 200, 300, 400, 500
+What is 325 made of?|3 hundreds, 2 tens and 5 ones.
+600, 700, 800. What comes next?|900|810|1,000|Add 100 each time.
+What do 400, 50 and 2 make?|452|425|542|4 hundreds, 5 tens and 2 ones.
+Which number is the biggest?|980|890|908|It has the most hundreds and tens.
+Write a number with 3 digits. Say its hundreds, tens and ones.
+Math|More, less and equal|nv-25 nv-26 nv-27
+sort|Is it more or less than 5?|Less than 5: 2, 4, 1|More than 5: 7, 9, 6
+What is one more than 5?|6
+What does “equal” mean?|The same amount.
+Ana has 4 eggs. Ben has 7. Who has more?|Ben|Ana|They are equal|7 is more than 4.
+What is one less than 9?|8|10|7|Count back one from 9.
+Which goes from greatest to least?|9, 6, 2|2, 6, 9|6, 9, 2|9 is the greatest, so it goes first.
+Make two groups of things. Tell which group has more.
+Math|First, second, third|nv-28 nv-28.1 nv-28.2
+match|Match each word to its short form.|first=1st|second=2nd|third=3rd|fifth=5th
+What comes after “first”?|Second.
+What is the short way to write “third”?|3rd
+Ana, Ben, then Carlo are in line. Who is second?|Ben|Ana|Carlo|Ben comes right after Ana.
+What is the short way to write “fifth”?|5th|5st|5rd|Fifth ends in “th”.
+What comes after 19th?|20th|18th|12th|20 comes after 19.
+Say what you did first, second and third this morning.
+Math|Money up to ₱100|nv-35.2 nv-36
+match|How much money is it?|₱5 + ₱5=₱10|₱20 + ₱5=₱25|₱20 + ₱20=₱40|₱50 + ₱50=₱100
+How much are two ₱5 coins?|₱10
+Which is more, ₱20 or ₱50?|₱50
+How much are ₱20, ₱20 and ₱10 together?|₱50|₱40|₱30|20 + 20 + 10 = 50.
+How much are ₱50 and ₱5 together?|₱55|₱45|₱60|50 + 5 = 55.
+Which one is worth the most?|₱100|₱50|₱20|100 is more than 50 and 20.
+Ask an adult for some coins. Count how much they make.
+Math|Money up to ₱1,000|nv-39.2 nv-40
+order|Tap from the smallest to the biggest amount.|₱50|₱100|₱500|₱1,000
+How much are two ₱500 bills?|₱1,000
+How much are five ₱100 bills?|₱500
+How much are ₱500 and ₱200 together?|₱700|₱300|₱520|500 + 200 = 700.
+How much are three ₱100 bills and one ₱50 bill?|₱350|₱150|₱400|300 + 50 = 350.
+Which one is worth more than ₱500?|₱1,000|₱200|₱100|1,000 is more than 500.
+Look at two prices in a store or ad. Tell which is higher.
+Math|Adding|fo-1 fo-2 fo-4 fo-7
+match|Match each one to its answer.|2 + 3=5|5 + 1=6|4 + 4=8|6 + 3=9
+What does adding mean?|Putting things together.
+Which sign means add?|+
+What is 6 + 3?|9|8|3|Start at 6 and count 3 more.
+What is 12 + 5?|17|15|7|Start at 12 and count 5 more.
+Bread is ₱10 and juice is ₱15. How much are both?|₱25|₱5|₱20|10 + 15 = 25.
+Put 4 things and 3 things together. Count them all.
+Math|Taking away|fo-8 fo-9 fo-11 fo-14
+match|Match each one to its answer.|10 − 8=2|5 − 2=3|8 − 4=4|9 − 2=7
+What does subtracting mean?|Taking away.
+Which sign means subtract?|−
+What is 8 − 3?|5|11|6|Start at 8 and count back 3.
+What is 15 − 4?|11|19|10|Start at 15 and count back 4.
+You have ₱50 and spend ₱20. How much is left?|₱30|₱70|₱20|50 − 20 = 30.
+Get 10 things. Take away 4. Count what is left.
+Math|Multiplying|fo-15 fo-17 fo-19
+match|Match each one to its answer.|2 × 3=6|4 × 2=8|3 × 3=9|5 × 2=10
+What does 3 × 2 mean?|3 groups of 2.
+What is 2 + 2 + 2?|6, the same as 3 × 2.
+What is 4 × 2?|8|6|42|2 + 2 + 2 + 2 = 8.
+What is 5 × 3?|15|8|53|3 + 3 + 3 + 3 + 3 = 15.
+One egg is ₱10. How much are 4 eggs?|₱40|₱14|₱30|4 × 10 = 40.
+Make 3 groups with 2 things in each. Count them all.
+Math|Dividing|fo-20 fo-21 fo-22 fo-25
+match|Match each one to its answer.|4 ÷ 2=2|6 ÷ 2=3|8 ÷ 2=4|10 ÷ 2=5
+What does dividing mean?|Sharing equally.
+Share 6 candies between 2 people. How many each?|3
+What is 8 ÷ 2?|4|6|10|8 shared by 2 is 4 each.
+How many times can you take 5 from 15 until none is left?|3|5|10|15, 10, 5, 0 is three times.
+Share ₱20 equally with 4 people. How much does each get?|₱5|₱16|₱4|20 ÷ 4 = 5.
+Share 8 small things equally between two plates.
+Math|Fractions|fr-1 fr-3 fr-5
+match|Match each fraction to its name.|1/2=one half|1/4=one fourth|3/4=three fourths
+What is one half?|One of 2 equal parts.
+What is one fourth?|One of 4 equal parts.
+You cut bread into 2 equal parts and eat 1. How much did you eat?|1/2|1/4|3/4|You ate 1 of 2 equal parts.
+A pizza has 4 equal slices. 3 are left. How much is left?|3/4|1/4|1/2|3 of 4 parts are left.
+Which one is bigger?|1/2|1/4|They are equal|Half is bigger than one fourth.
+Fold a paper in half. Fold it again to make fourths.
+Math|Decimals|de-3 de-4 de-7
+match|Match each decimal to its fraction.|0.5=1/2|0.75=3/4|0.125=1/8
+What is 0.5 as a fraction?|1/2
+What is 0.75 as a fraction?|3/4
+Which one is bigger?|0.75|0.5|0.125|0.75 is the closest to 1 whole.
+What is 0.5 + 0.5?|1|0.10|0.55|Two halves make one whole.
+What is 0.125 as a fraction?|1/8|1/2|3/4|1 ÷ 8 = 0.125.
+Find a number with a decimal point on a price or label.
+Math|Percent|pe-1 pe-2
+match|Match each percent.|25%=1/4|50%=1/2|75%=3/4|100%=1 whole
+What does percent mean?|Out of 100.
+What is 1/2 as a percent?|50%
+What is 1/4 as a percent?|25%|40%|14%|100 shared by 4 is 25.
+What is 75% as a fraction?|3/4|1/2|1/4|75 out of 100 is three fourths.
+What is the whole of something?|100%|50%|10%|100 out of 100 is all of it.
+Find a % sign on a label, ad or phone battery. Read it.
+Math|Ratio and proportion|rp-1 rp-2
+match|1 bag holds 3 balls. Match the bags and balls.|1 bag=3 balls|2 bags=6 balls|3 bags=9 balls|4 bags=12 balls
+What is a ratio?|A way to compare two amounts.
+There are 2 cups and 3 spoons. What is the ratio?|2 cups to 3 spoons, or 2:3.
+There are 4 boys and 5 girls. What is the ratio of boys to girls?|4:5|5:4|4:9|Say boys first, then girls.
+1 bag holds 3 balls. How many balls are in 2 bags?|6|5|4|Twice the bags, twice the balls.
+2 pens cost ₱20. How much are 4 pens?|₱40|₱22|₱30|Twice the pens, twice the price.
+Count the spoons and cups on a table. Say the ratio.
+Math|Shapes|ge-1 ge-2 ge-5.1
+match|Match each shape to its name.|🔺=Triangle|🔵=Circle|🟥=Square
+What shape has 3 sides?|Triangle.
+What shape is round with no corners?|Circle.
+Which shape has 4 equal sides and 4 square corners?|Square|Triangle|Circle|A square has 4 equal sides.
+What shape is a coin when you look at its face?|Circle|Square|Triangle|It is round.
+Which one is a solid object?|A ball|A drawn circle|A drawn square|You can hold a ball. Drawings are flat.
+Find a circle, a square and a rectangle around you.
+Math|Order and patterns|sp-1 sp-2.1 sp-3
+order|Make this pattern: red, blue, red, blue.|🔴|🔵|🔴|🔵
+What number is between 5 and 7?|6
+What comes next: A, B, C…?|D
+Red, blue, red, blue. What comes next?|Red|Blue|Green|The colors take turns.
+1, 2, blank, 4. What is missing?|3|5|2|Count 1, 2, 3, 4.
+You take a bath. What do you do right after?|Dry yourself|Go to sleep wet|Put soap on again|Drying comes after washing.
+Make a pattern with two kinds of things, like spoon, fork, spoon, fork.
+Math|Missing numbers|al-1
+match|Match the numbers that make 10.|9=1|8=2|7=3|6=4
+2 + what = 5?|3
+What − 1 = 4?|5
+3 + what = 10?|7|13|6|3 + 7 = 10.
+What × 2 = 8?|4|6|10|4 × 2 = 8.
+12 ÷ what = 4?|3|8|2|12 shared by 3 is 4 each.
+Hide some of 10 things. Ask a partner how many are hidden.
+Math|Telling time|me-1 me-2 me-3 me-4
+sort|Is it AM or PM?|AM: Sunrise, Breakfast|PM: Sunset, Dinner
+What do we use to tell time?|A clock or a watch.
+How many minutes are in an hour?|60
+Which time is in the morning?|8:00 AM|8:00 PM|3:00 PM|AM is from midnight until noon.
+How many hours are in a day?|24|12|60|Day and night together are 24 hours.
+Class starts at 8:00 and lasts 1 hour. When does it end?|9:00|7:00|10:00|One hour after 8:00 is 9:00.
+Look at a clock. Say what time it is now.
+Math|Days and months|me-5 me-6 me-7
+order|Tap the days in order.|Monday|Tuesday|Wednesday|Thursday|Friday
+How many days are in a week?|7
+How many months are in a year?|12
+What day comes after Monday?|Tuesday|Sunday|Friday|Monday, then Tuesday.
+What is the first month of the year?|January|June|December|The year starts in January.
+When do most people eat breakfast?|Morning|Afternoon|Night|Breakfast is the first meal of the day.
+Say all the days of the week. Then say what day it is today.
+Math|Size and weight|me-9 me-10
+order|Tap from smallest to biggest.|🐜 Ant|🐈 Cat|🐃 Carabao|🐘 Elephant
+Big, bigger… What comes next?|Biggest.
+What does “heavier” mean?|It weighs more.
+Which one is heaviest?|Carabao|Cat|Chick|A carabao weighs the most.
+Which one is longest?|Bus|Pencil|Shoe|A bus is much longer.
+Which one is lighter than a book?|Feather|Table|Refrigerator|A feather weighs very little.
+Hold two things. Tell which one is heavier.
+Math|Measuring|me-11 me-12 me-13
+match|What does each one measure?|Ruler=Length|Weighing scale=Weight|Measuring cup=Liquid|Clock=Time
+What tool measures how long something is?|A ruler.
+What do we use kilograms for?|To measure how heavy something is.
+Which unit can you use for rice in a sack?|Kilograms|Meters|Hours|Kilograms measure weight.
+Which unit can you use for water in a bottle?|Liters|Centimeters|Minutes|Liters measure liquids.
+Which one is longer?|1 meter|1 centimeter|They are equal|1 meter is 100 centimeters.
+Measure a book or table with a ruler. Say the number.
+Math|Data and chance|dp-3.1 dp-7 dp-8
+order|Tap from the fewest to the most stars.|⭐|⭐⭐|⭐⭐⭐|⭐⭐⭐⭐
+What is a pictograph?|A chart that uses pictures to show how many.
+What does “unlikely” mean?|It will probably not happen.
+One star means one vote. Mango has 5 stars. How many votes?|5|1|6|Each star is one vote.
+Mango has 5 votes. Banana has 3. How many more does mango have?|2|8|3|5 − 3 = 2.
+You flip a fair coin. How likely are heads and tails?|Equally likely|Only heads is likely|Only tails is likely|Each side has the same chance.
+Ask 5 people for their favorite fruit. Draw one star for each answer.
+Science|My body|bp-1 bp-2 bp-3
+match|What does each part help you do?|👁️=See|👂=Hear|👃=Smell|✋=Touch
+What do we see with?|Our eyes.
+What do our legs help us do?|Stand, walk and run.
+Which body part do you hear with?|Ears|Nose|Knees|Ears hear sounds.
+Which body part do you smell with?|Nose|Eyes|Elbows|Your nose smells things.
+Which body part holds a ball?|Hands|Ears|Hair|Your fingers help you hold things.
+Throw and catch a ball. Name the body parts you used.
+Science|What my body needs|bn-1 bn-2 pn-1 pn-2
+sort|Does your body need it to live?|Needs it: Water, Food, Air|Does not need it: Toys, Television, Jewelry
+Name three things your body needs.|Food, water and air.
+Why do we need sleep?|It helps the body rest and grow.
+You feel thirsty. What does your body need?|Water|Toys|Shoes|Thirst means you need to drink.
+Which one does your body need to stay alive?|Air|Television|Candy|We breathe air all the time.
+Why do we eat food?|To get energy|To get sleepy|To get taller in one day|Food gives the body energy.
+Draw or list the things your body needs each day.
+Science|Growing up|pd-1 pd-2
+order|Tap from youngest to oldest.|👶 Baby|🧒 Child|🧑 Adult|🧓 Grandparent
+What changes as a child grows?|They get taller and heavier.
+Does everyone grow at the same speed?|No. Every body is different.
+Which comes first?|Baby|Teenager|Adult|We all start as babies.
+What happens to a child’s baby teeth?|They fall out and new ones grow|They turn into bones|They stay forever|Adult teeth take their place.
+Your body is changing and you have questions. Who can you ask?|An adult you trust|A stranger|No one|A parent, teacher or nurse can help.
+Look at an old photo of yourself. Tell what has changed.
+Science|Keeping clean|ph-1 ph-2 ph-3
+order|How do you wash your hands?|Wet your hands|Rub with soap|Rinse off the soap|Dry your hands
+When should you wash your hands?|Before eating and after using the toilet.
+Why do we brush our teeth?|To keep them clean and healthy.
+What do you use to wash your hands?|Soap and water|Only a towel|Juice|Soap helps remove germs.
+You need to cough. What do you do?|Cover your mouth|Cough on a friend|Cough on the food|Covering helps stop germs from spreading.
+Which one should you not share?|Toothbrush|Ball|Book|A toothbrush can carry germs.
+Wash your hands with soap for 20 seconds.
+Science|Animals around us|ae-1 ae-2 ae-3
+sort|Where does it live?|Water: 🐟 Fish, 🐙 Octopus, 🦐 Shrimp|Land: 🐐 Goat, 🐕 Dog, 🐈 Cat
+Name an animal you may see at home.|A cat or a dog.
+Which animal has feathers?|A bird.
+Which animal lives in water?|Fish|Goat|Chicken|Fish breathe in water.
+Which animal can fly?|Maya bird|Carabao|Pig|A maya has wings for flying.
+Which animal has 4 legs?|Dog|Chicken|Fish|Chickens have 2 legs and fish have none.
+Look around your home or school. Name two animals you see.
+Science|What animals need|na-1 na-2
+match|Match each animal to its home.|🐦 Bird=Nest|🐝 Bee=Hive|🐟 Fish=Water|🐕 Dog=Doghouse
+What do animals need to live?|Food, water, air and a safe place.
+Why do animals need shelter?|To stay safe from heat, rain and danger.
+Your dog is thirsty. What do you give it?|Clean water|Soda|Soap|Animals need clean water.
+Which one is a home for a bird?|Nest|Shoe|Cup|Many birds build nests.
+Which one does a goat eat?|Grass|Stones|Plastic|Goats eat plants.
+Draw an animal with its food, water and home.
+Science|How animals help us|bd-1 ia-1
+match|How does each animal help us?|🐔 Hen=Eggs|🐄 Cow=Milk|🐝 Bee=Honey|🐃 Carabao=Plows the field
+What food do we get from hens?|Eggs.
+How do bees help plants?|They carry pollen from flower to flower.
+Which animal gives us milk?|Cow|Fish|Frog|People drink milk from cows.
+Which animal helps farmers plow the field?|Carabao|Cat|Chick|A carabao is strong.
+How do earthworms help plants?|They loosen the soil|They eat the sun|They paint leaves|Loose soil helps roots grow.
+Name one food you ate that came from an animal.
+Science|Being safe with animals|wh-1 wh-2 hp-1
+sort|Is it safe?|Safe: Pet it gently, Ask its owner first|Not safe: Pull its tail, Take its food
+How do you touch a pet?|Gently, with a soft hand.
+What do you do before petting someone’s dog?|Ask its owner.
+A dog is eating. What do you do?|Leave it alone|Pull its tail|Take its food|A dog may bite if you bother it.
+A dog or cat bites you. What do you do first?|Wash the bite with soap and water|Hide it|Put dirt on it|Then tell an adult and see a doctor right away.
+What do you do after playing with a pet?|Wash your hands|Rub your eyes|Eat right away|Washing removes germs.
+Show how to pet an animal gently, using a toy or pillow.
+Science|Plants and their parts|pe-1 ap-1 ap-2
+match|What does each part do?|Roots=Take in water|Stem=Holds the plant up|Leaves=Make food|Flower=Makes seeds
+What do plants need?|Sunlight, water and air.
+Which part of most plants is under the soil?|The roots.
+Which part takes in water from the soil?|Roots|Flower|Fruit|Roots take in water.
+Which part makes most of the plant’s food?|Leaves|Roots|Seeds|Leaves use sunlight to make food.
+Which part holds up the leaves?|Stem|Seed|Petal|The stem supports the plant.
+Draw a plant with roots, a stem, leaves and a flower.
+Science|Caring for plants|pr-1 pp-1 pp-2
+order|How do you plant a seed?|Fill a pot with soil|Put the seed in|Cover the seed with soil|Water it
+How do you care for a plant?|Give it water and sunlight.
+How do you protect a young plant?|Do not step on it or pull it.
+The soil is very dry. What do you do?|Water the plant|Cut the roots|Hide it in a box|Plants need water.
+Which one helps plants?|Pulling out weeds|Breaking branches|Throwing trash on them|Weeds take water and space.
+Where does a vegetable plant grow well?|A sunny place|A closed cabinet|A freezer|Vegetables need sunlight.
+Water a plant at home or school.
+Science|Why plants matter|dp-1 ip-1
+sort|Where does it come from?|Plants: Rice, Banana, Paper|Animals: Egg, Milk, Fish
+What do plants give us to eat?|Fruits, vegetables and rice.
+What do plants add to the air?|Oxygen.
+Which food comes from a plant?|Rice|Egg|Fish|Rice is the seed of a plant.
+Which one is made from trees?|Paper|Glass|A coin|Most paper is made from wood.
+How do trees help on a hot day?|They give shade|They make noise|They block all air|Shade helps us stay cool.
+Name three foods you eat that come from plants.
+Science|Describing objects|po-1 po-2 po-3
+sort|How does it feel?|Soft: Pillow, Cotton, Blanket|Hard: Stone, Spoon, Brick
+What can you say about how an object looks?|Its color, shape and size.
+What is texture?|How something feels, like rough or smooth.
+Which one feels soft?|Pillow|Stone|Nail|A pillow is soft.
+Which one is round?|Ball|Book|Door|A ball is round.
+A leaf, grass and a green mango go together. Why?|Same color|Same size|Same sound|They are all green.
+Gather some things. Group them by color.
+Science|Solids, liquids and gases|ps-1 ps-2 ps-3 ps-4
+sort|What kind of matter is it?|Solid: Stone, Spoon|Liquid: Water, Milk|Gas: Air, Oxygen
+What is a solid?|Something that keeps its own shape, like a stone.
+What is a liquid?|Something you can pour, like water.
+Which one is a solid?|Spoon|Milk|Air|A spoon keeps its shape.
+Which one is a liquid?|Juice|Chair|Air|You can pour juice.
+What is inside a blown-up balloon?|Gas|Solid|Liquid|Air is a mix of gases.
+Find one solid and one liquid in the kitchen.
+Science|Changes in matter|cm-1 cm-2 cm-3
+match|What happens?|Ice in the sun=Melts|Water in the freezer=Freezes|Wet clothes in the sun=Dry
+What is melting?|A solid turning into a liquid.
+What is freezing?|A liquid turning into a solid.
+You leave ice in the sun. What happens?|It melts|It freezes more|It gets bigger|Heat turns ice into water.
+You put water in the freezer. What does it become?|Ice|Steam|Juice|Cold turns water into ice.
+Wet clothes dry in the sun. Where does the water go?|Into the air|Into the sun|Into the hanger|The water turns into vapor.
+Put an ice cube on a plate. Watch it change.
+Science|Measuring things safely|ms-1 ms-2 sp-1
+match|What does each tool tell you?|Weighing scale=How heavy|Tape measure=How long|Measuring cup=How much liquid
+What does a weighing scale measure?|How heavy something is.
+What does a measuring cup measure?|How much liquid there is.
+What do you use to measure a table’s length?|Tape measure|Thermometer|Cup|A tape measure shows length.
+A glass measuring cup breaks. What do you do?|Tell an adult|Pick it up with bare hands|Step on it|Broken glass can cut you.
+What do you do with a measuring tool after using it?|Clean it and put it away|Throw it|Leave it on the floor|This keeps people and tools safe.
+Measure one cup of water. Pour it slowly.
+Science|Moving and directions|md-1 md-2 md-3 fd-1
+sort|Is it a push or a pull?|Push: Press a button, Kick a ball|Pull: Tug a rope, Pick a fruit off a tree
+What can make things move?|People, wind, water and magnets.
+What is a push?|Moving something away from you.
+What makes a kite fly?|Wind|A magnet|A spoon|Moving air lifts the kite.
+You open a drawer toward you. What are you doing?|Pulling|Pushing|Dropping|A pull brings it closer.
+How does a spinning wheel move?|In a circle|Up and down|In a straight line|A wheel turns around its center.
+Take 3 steps forward, 1 step back, then turn left.
+Science|Weather|tw-1 tw-2 tw-3
+match|Match each picture to the weather.|☀️=Sunny|🌧️=Rainy|💨=Windy|☁️=Cloudy
+What is weather?|What the air outside is like today.
+Name three kinds of weather.|Sunny, rainy and windy.
+Water is falling from the clouds. What is the weather?|Rainy|Sunny|Dry|Rain falls from clouds.
+The trees are moving a lot. What is the weather?|Windy|Calm|Foggy|Wind moves the branches.
+What tells us how hot or cold the air is?|Temperature|Color|Shape|Temperature is part of weather.
+Look outside. Tell someone what the weather is.
+Science|Safe in any weather|sw-1 sw-2
+match|What do you do?|☀️ Very hot=Drink water|🌧️ Light rain=Use an umbrella|⛈️ Lightning=Stay indoors|🌊 Flood=Go to higher ground
+What do you bring when it may rain?|An umbrella or raincoat.
+What do you do on a very hot day?|Drink water and stay in the shade.
+You see lightning. What do you do?|Go inside|Stand under a tree|Swim|Inside a building is safer.
+The street is flooded. What do you do?|Stay out of the water|Play in it|Swim across|Floodwater can be deep, dirty and dangerous.
+A strong typhoon is coming. What do you do?|Stay inside and listen to the news|Go to the beach|Fly a kite|Leave if officials tell you to.
+Show what you would wear or bring on a rainy day.
+Science|Caring for our surroundings|ce-1 ce-2 ce-3 tc-1 tc-2 ie-1
+sort|Does it help or harm?|Helps: Plant a tree, Use a trash bin, Save water|Harms: Litter, Burn plastic, Waste water
+Why do we need clean surroundings?|They help people, animals and plants stay healthy.
+What can make a river dirty?|Trash and chemicals.
+Where does trash go?|Trash bin|River|Street|Trash in a bin keeps places clean.
+Which one helps save water?|Closing the faucet|Leaving it open|Playing with the hose|Closed faucets do not waste water.
+Which place is cleaner?|A park with no litter|A canal full of plastic|A street with trash|Litter makes places dirty.
+Pick up one piece of clean, dry trash. Put it in the bin.
+Science|Warnings and emergencies|sd-1
+order|What do you do in an earthquake?|Duck|Cover|Hold|Go out after the shaking stops
+What does a fire alarm tell you?|There may be a fire. Leave calmly.
+What can you use to call for help?|A whistle, a bell or a phone.
+What emergency number can you call in the Philippines?|911|123|000|Call 911 in an emergency.
+The ground shakes and you are inside. What do you do?|Duck, cover and hold|Run down the stairs|Stand by the window|Protect your head until it stops.
+You are trapped and cannot call out. What can you use?|A whistle|A pillow|A book|A loud sound helps people find you.
+Practice duck, cover and hold with an adult.
+`
+    .trim()
+    .split('\n')
+    .reduce((packs, line) => {
+        const f = line.split('|');
+        const p = packs[packs.length - 1];
+        if (['match', 'order', 'sort'].includes(f[0])) p.puzzle = parsePuzzle(f);
+        else if (f.length === 3) {
+            const [subject, title, codes] = f;
+            packs.push({
+                id: `${subject} ${title}`,
+                subject,
+                title,
+                codes: codes
+                    .split(' ')
+                    .map(c => `TP_${PACK_SUBJECTS[subject]}-${c.replace('-', '-NG-')}`),
+                cards: [],
+                quiz: [],
+            });
+        } else if (f.length === 2) p.cards.push({ q: f[0], a: f[1] });
+        else if (f.length === 1) p.tryIt = line;
+        else {
+            const [q, right, w1, w2, why] = f;
+            const options = [w1, w2];
+            const answer = (packs.length + p.quiz.length) % 3; // vary where the right answer sits
+            options.splice(answer, 0, right);
+            p.quiz.push({ q, options, answer, why });
+        }
+        return packs;
+    }, []);
+function getPack(id) {
+    const ready = READY_PACKS.find(x => x.id === id);
+    if (ready) return { ...ready, best: db.packs[id]?.best };
+    const n = noteById(id.split(':')[1]);
+    const saved = db.packs[id];
+    return n && saved ? { ...saved, id, title: n.title, subject: n.subject } : null;
+}
+// A package is finished once its quiz has a score
+const finishedPacks = () =>
+    Object.keys(db.packs)
+        .map(id => getPack(id))
+        .filter(p => p?.best != null);
+// Progress through a subject's ready-made packages, plus the recap once there is something to show
+function packProgress(subject) {
+    const all = READY_PACKS.filter(p => p.subject === subject),
+        n = all.filter(p => db.packs[p.id]?.best != null).length;
+    return `${
+        all.length
+            ? `<div class="wincard"><span class="row between"><b>${n === all.length ? `You finished all of ${subject}!` : `${subject} progress`}</b><span class="small muted">${n} of ${all.length}</span></span>${winBar(n, all.length, `${subject} packages finished`)}</div>`
+            : ''
+    }${finishedPacks().length ? `<button class="btn soft" style="margin-top:12px" onclick="go('recap',{i:0,learn:true})">${ic('play')}Play my learning recap</button>` : ''}`;
+}
+/* Puzzles: tap only, no dragging. Wrong taps just ask you to try again; they never lower the score. */
+// Same mixed-up order on every render, and never the already-solved order.
+function mixUp(list) {
+    const h = s => [...s].reduce((a, c) => (a * 31 + c.codePointAt(0)) % 9973, 7);
+    const out = [...list].sort((a, b) => h(a) - h(b));
+    return out.join() === list.join() ? [...out.slice(1), out[0]] : out;
+}
+function parsePuzzle([type, ask, ...parts]) {
+    if (type === 'match') return { type, ask, pairs: parts.map(x => x.split('=')) };
+    if (type === 'order') return { type, ask, items: parts };
+    const groups = parts.map(x => x.split(': ')[0]);
+    const items = parts.flatMap((x, g) =>
+        x
+            .split(': ')[1]
+            .split(', ')
+            .map(name => ({ name, g })),
+    );
+    return { type, ask, groups, items };
+}
+// Tiles in the order they are shown
+const puzzleTiles = z =>
+    z.type === 'match'
+        ? mixUp(z.pairs.map(x => x[1]))
+        : z.type === 'order'
+          ? mixUp(z.items)
+          : mixUp(z.items.map(x => x.name));
+const puzzleSolved = (z, got) => got.length === (z.pairs || z.items).length;
+const puzzleSpeech = z =>
+    [z.ask, ...(z.type === 'match' ? z.pairs.map(x => x[0]) : z.groups || []), ...puzzleTiles(z)].join('. ');
+
+// got = solved so far, sel = chosen left tile (match), oops = last tap was wrong
+function puzzleBody(z, { got = [], sel = null, oops }) {
+    const tiles = puzzleTiles(z);
+    const solved = puzzleSolved(z, got);
+    const tile = (text, tap, cls = '', off = false) =>
+        `<button class="ptile ${cls} ${/\p{L}/u.test(text) || !/\p{Extended_Pictographic}/u.test(text) ? '' : 'pic'}" ${off ? 'disabled' : ''} onclick="${tap}">${esc(text)}</button>`;
+    let play;
+    if (z.type === 'match') {
+        const right = tiles.map(t => {
+            const k = z.pairs.findIndex(x => x[1] === t);
+            const n = got.indexOf(k);
+            return tile(n < 0 ? t : `${n + 1}. ${t}`, `puzzleTap(${k})`, n < 0 ? '' : 'done', n >= 0);
+        });
+        const left = z.pairs.map(([t], k) => {
+            const n = got.indexOf(k);
+            return tile(
+                n < 0 ? t : `${n + 1}. ${t}`,
+                `lessonSet({sel:${k},oops:false})`,
+                n >= 0 ? 'done' : sel === k ? 'sel' : '',
+                n >= 0,
+            );
+        });
+        play = `<div class="pmatch"><div>${left.join('')}</div><div>${right.join('')}</div></div>`;
+    } else if (z.type === 'order') {
+        const slots = z.items.map((t, k) => `<span class="pslot ${k < got.length ? 'done' : ''}">${k < got.length ? esc(t) : k + 1}</span>`);
+        play = `<div class="pslots">${slots.join('')}</div><div class="ptiles">${tiles.map((t, k) => (got.includes(k) ? '' : tile(t, `puzzleTap(${k})`))).join('')}</div>`;
+    } else {
+        const at = t => z.items.find(x => x.name === t).g;
+        play = `${solved ? '' : `<div class="pnow">${esc(tiles[got.length])}</div>`}
+      <div class="pgroups">${z.groups
+          .map(
+              (g, k) =>
+                  `<button class="ptile pgroup" ${solved ? 'disabled' : ''} onclick="puzzleTap(${k})"><b>${esc(g)}</b><span class="small">${tiles
+                      .slice(0, got.length)
+                      .filter(t => at(t) === k)
+                      .map(esc)
+                      .join(', ')}</span></button>`,
+          )
+          .join('')}</div>`;
+    }
+    const help =
+        z.type === 'match'
+            ? sel == null
+                ? 'Tap one on the left.'
+                : 'Now tap its match on the right.'
+            : z.type === 'order'
+              ? 'Tap what comes next.'
+              : 'Tap the group where it belongs.';
+    return `<div class="label">Puzzle</div><h2 style="margin:8px 0 18px">${esc(z.ask)}</h2>${play}
+      <p role="status" class="${oops ? 'poops' : ''}">${solved ? '<b>You solved it!</b>' : oops ? '<b>Not that one.</b> Try again.' : help}</p>`;
+}
+function puzzleTap(k) {
+    const z = getPack(state.params.id).puzzle;
+    const { got = [], sel = null } = state.params;
+    if (z.type === 'match' && sel == null) return toast('Tap one on the left first');
+    const tiles = puzzleTiles(z);
+    const ok =
+        z.type === 'match'
+            ? k === sel
+            : z.type === 'order'
+              ? tiles[k] === z.items[got.length]
+              : z.items.find(x => x.name === tiles[got.length]).g === k;
+    if (!ok) return lessonSet({ oops: true });
+    const now = [...got, k];
+    lessonSet({ got: now, sel: null, oops: false });
+    if (puzzleSolved(z, now)) cheer();
+}
+// Steps in a lesson: cards, puzzle, quiz, then "Try it"
+function lessonSteps({ cards, quiz, puzzle, tryIt }) {
+    const quizStart = cards.length + (puzzle ? 1 : 0);
+    const quizEnd = quizStart + quiz.length;
+    return { quizStart, quizEnd, total: quizEnd + (tryIt ? 1 : 0) };
+}
+
+function toggleLearning() {
+    const top = $('.scroll').scrollTop;
+    setS('learning', !S().learning);
+    $('.scroll').scrollTop = top; // stay put so the new row is visible
+}
+
+const makingPacks = new Set();
+screens.learn = () => {
+    const row = (p, tap) =>
+        `<button class="li tap" onclick="${tap}"><span class="circ">${ic(p.done ? 'ok' : 'spark')}</span><span class="grow"><span class="t">${esc(p.title)}</span><span class="s">${p.info}</span></span>${ic('chev', 'i chev')}</button>`;
+    const info = p =>
+        `${p.codes ? '' : esc(p.subject) + ' · '}${p.cards.length} cards · ${p.puzzle ? '1 puzzle · ' : ''}${p.quiz.length} questions${p.best != null ? ` · Best ${p.best}/${p.quiz.length}` : ''}`;
+    const open = p => row({ title: p.title, info: info(p), done: p.best != null }, `go('lesson',{id:'${p.id}'})`);
+    const notes = db.notes
+        .filter(n => n.bullets?.length)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return `<div class="screen"><div class="scroll">
+    <div class="topbar">${backTitle('Profile')}</div>
+    <h1>Learning packages</h1><p class="sub">Based on topics in DepEd’s Functional Academics Package</p>
+    <div class="seg wide" role="group" aria-label="Subject">${Object.keys(PACK_SUBJECTS)
+        .map(x => `<button class="${x === S().packSubject ? 'on' : ''}" aria-pressed="${x === S().packSubject}" onclick="setS('packSubject','${x}')">${x}</button>`)
+        .join('')}</div>
+    ${packProgress(S().packSubject)}
+    <div class="label">Topics</div>
+    ${READY_PACKS.filter(p => p.subject === S().packSubject)
+        .map(p => open(getPack(p.id)))
+        .join('')}
+    <div class="label">From your notes</div>
+    ${
+        notes
+            .map(n => {
+                const id = 'note:' + n.id;
+                const p = getPack(id);
+                if (p) return open(p);
+                const s = makingPacks.has(id) ? 'Making your package…' : 'Tap to make a package';
+                return row({ title: n.title, info: `${esc(n.subject)} · ${s}` }, `makePack('${n.id}')`);
+            })
+            .join('') ||
+        '<p class="small muted">Record a class and you can turn it into a package here.</p>'
+    }
+  </div></div>`;
+};
+
+const PACK_SYSTEM = `You make short study packages for students with ADHD in the Philippines.
+Turn the student's note into flashcards and a quiz.
+- 4 to 5 cards and exactly 3 quiz questions. Simple, clear English. Each answer is under 25 words.
+- Teach the ideas in the note. You may add well-known facts about the topic, but never invent what the professor said.
+- Match the difficulty of the note. Use everyday examples.
+- Skip deadlines and logistics unless the note has nothing else.
+- Each quiz question has one right answer and two believable wrong ones. "why" is one short sentence.
+- "pairs" is a matching puzzle: 3 to 4 pairs of a short term and its meaning, under 6 words each. Each meaning fits only one term.
+- Plain text only: no emojis, no markdown.
+Reply with JSON only:
+{"cards": [{"q": "...", "a": "..."}], "pairs": [["term", "meaning"]], "quiz": [{"q": "...", "right": "...", "wrong": ["...", "..."], "why": "..."}]}`;
+async function makePack(noteId) {
+    const id = 'note:' + noteId;
+    const n = noteById(noteId);
+    if (!n || makingPacks.has(id)) return;
+    if (S().demoMode || !AI())
+        return toast('This needs live AI. Try a ready-made package.');
+    makingPacks.add(id);
+    rerender();
+    const source = JSON.stringify({ subject: n.subject, title: n.title, notes: n.bullets });
+    let made = false;
+    try {
+        const out = parseJSON(await claude(source, PACK_SYSTEM, 2000));
+        const cards = (out.cards || []).filter(c => c.q && c.a);
+        const quiz = (out.quiz || [])
+            .filter(x => x.q && x.right && x.wrong?.length >= 2)
+            .map(x => {
+                const options = x.wrong.slice(0, 2);
+                const answer = Math.floor(Math.random() * 3);
+                options.splice(answer, 0, x.right);
+                return { q: x.q, options, answer, why: x.why || '' };
+            });
+        if (!cards.length || !quiz.length) throw new Error('That package came back empty. Try again.');
+        // The note may have been edited or cleared while the AI was working.
+        const now = noteById(noteId);
+        if (
+            now &&
+            JSON.stringify({ subject: now.subject, title: now.title, notes: now.bullets }) === source
+        ) {
+            const pairs = (Array.isArray(out.pairs) ? out.pairs : [])
+                .filter(x => x?.[0] && x[1])
+                .slice(0, 4)
+                .map(x => [String(x[0]), String(x[1])]);
+            const usable = pairs.length > 1 && new Set(pairs.map(x => x[1])).size === pairs.length;
+            db.packs[id] = { cards, quiz };
+            if (usable)
+                db.packs[id].puzzle = { type: 'match', ask: 'Match each one to its meaning.', pairs };
+            save();
+            made = true;
+        }
     } catch (e) {
         toast(e.message);
     }
+    makingPacks.delete(id);
+    if (state.screen === 'learn') {
+        const top = $('.scroll').scrollTop;
+        rerender();
+        $('.scroll').scrollTop = top;
+    }
+    if (made) toast('Your package is ready');
+}
+
+// i = current step (cards first, then quiz), flip = answer showing, pick = chosen option
+screens.lesson = p => {
+    const pack = getPack(p.id);
+    if (!pack) return screens.learn();
+    const { cards, quiz } = pack;
+    const i = p.i || 0,
+        { quizStart, quizEnd, total } = lessonSteps(pack),
+        puzzle = i === cards.length && pack.puzzle,
+        trying = pack.tryIt && i === quizEnd,
+        score = p.score || 0;
+    const card = cards[i],
+        x = quiz[i - quizStart],
+        picked = p.pick != null;
+    const say = card ? (p.flip ? card.a : card.q) : x ? (picked ? x.why : [x.q, ...x.options].join('. ')) : trying ? pack.tryIt : puzzle ? puzzleSpeech(puzzle) : '';
+    let body, footer;
+    if (card) {
+        body = `<div class="label">Card ${i + 1} of ${cards.length}</div>
+      <button class="flash ${p.flip ? 'inv' : ''}" onclick="lessonSet({flip:${!p.flip}})"><span class="small">${p.flip ? 'Answer' : 'Question'}</span><span class="ftext">${esc(p.flip ? card.a : card.q)}</span><span class="small">Tap to flip</span></button>
+      ${!i && pack.codes ? `<p class="tiny">DepEd skills: ${pack.codes.join(', ')}</p>` : ''}`;
+        footer = p.flip
+            ? `<button class="btn" onclick="lessonNext()">${i + 1 < cards.length ? 'Next card' : pack.puzzle ? 'Play the puzzle' : 'Start the quiz'}</button>`
+            : `<button class="btn" onclick="lessonSet({flip:true})">Show answer</button>`;
+    } else if (puzzle) {
+        body = puzzleBody(puzzle, p);
+        footer = puzzleSolved(puzzle, p.got || [])
+            ? `<button class="btn" onclick="lessonNext()">Start the quiz</button>`
+            : `<button class="textbtn" onclick="lessonNext()">Skip puzzle</button>`;
+    } else if (x) {
+        const opt = (o, k) => {
+            const right = picked && k === x.answer,
+                wrong = picked && k === p.pick && !right;
+            return `<button class="quizopt ${right ? 'right' : ''}" ${picked ? 'disabled' : ''} onclick="lessonPick(${k})"><span class="grow">${esc(o)}</span>${right ? ic('ok') : wrong ? ic('close') : ''}</button>`;
+        };
+        body = `<div class="label">Question ${i - quizStart + 1} of ${quiz.length}</div>
+      <h2 style="margin:8px 0 18px">${esc(x.q)}</h2>${x.options.map(opt).join('')}
+      ${picked ? `<p role="status"><b>${p.pick === x.answer ? 'Correct.' : 'Not quite.'}</b> ${esc(x.why)}</p>` : ''}`;
+        footer = picked
+            ? `<button class="btn" onclick="lessonNext()">${i + 1 < quizEnd ? 'Next question' : pack.tryIt ? 'Next' : 'See my score'}</button>`
+            : '';
+    } else if (trying) {
+        body = `<div class="label">Try it</div><h2 style="margin:8px 0 18px">${esc(pack.tryIt)}</h2>`;
+        footer = `<button class="btn" onclick="lessonNext()">I tried it</button><button class="textbtn" onclick="lessonNext()">Skip for now</button>`;
+    } else {
+        body = `<div class="empty">${mascot(96, 'celebrate')}<h1>${score} of ${quiz.length} correct</h1><span>Nice work finishing this one.</span></div>${packProgress(pack.codes ? pack.subject : '')}`;
+        footer = `<button class="btn" onclick="back()">Done</button><button class="textbtn" onclick="go('lesson',{id:'${p.id}'},false)">Play again</button>`;
+    }
+    return `<div class="screen"><div class="scroll">
+    <div class="topbar">${backTitle(pack.title)}${say ? `<button class="iconbtn" onclick="toggleSpeak(${esc(JSON.stringify(say))})" aria-label="Read aloud">${ic('speaker')}</button>` : ''}</div>
+    <div class="lessonbar"><span style="width:${(i / total) * 100}%"></span></div>
+    ${body}</div>${footer ? `<div class="footer">${footer}</div>` : ''}</div>`;
+};
+function lessonSet(change) {
+    const top = $('.scroll').scrollTop;
+    go('lesson', { ...state.params, ...change }, false);
+    if (!('i' in change)) $('.scroll').scrollTop = top; // same step, so stay put
+}
+function lessonPick(k) {
+    const { id, i, score = 0 } = state.params;
+    const pack = getPack(id);
+    const right = pack.quiz[i - lessonSteps(pack).quizStart].answer;
+    lessonSet({ pick: k, score: score + (k === right ? 1 : 0) });
+}
+function lessonNext() {
+    const { id, i = 0, score = 0 } = state.params;
+    const pack = getPack(id);
+    if (i + 1 === lessonSteps(pack).quizEnd) {
+        db.packs[id] = { ...db.packs[id], best: Math.max(pack.best || 0, score) };
+        save();
+    }
+    lessonSet({ i: i + 1, flip: false, pick: null, got: [], sel: null, oops: false });
 }
 
 /* B8 Profile / settings */
@@ -1057,6 +2167,15 @@ screens.profile = () => {
     return `<div class="screen"><div class="scroll">
     <div class="topbar">${backTitle('Profile')}</div>
     <div class="row" style="gap:16px;margin:6px 0 4px"><div class="avatar big">${esc((s.name || 'U')[0])}</div><div><h2>${esc(s.name)}</h2><div class="small muted">${db.notes.length} notes · ${db.subjects.length} subjects</div></div></div>
+    <div class="label">Progress</div>
+    <button class="li tap" onclick="go('achievements')">${ic('spark')}<span class="grow">Achievements</span><span class="small muted">${BADGES.filter(b => b.n <= winCount()).length} of ${BADGES.length} badges</span>${ic('chev', 'i chev')}</button>
+    <div class="label">Color mode</div>
+    <div class="set colormode">${tangee()}<div class="swatches" role="group" aria-label="App color">${Object.entries(MASCOT_COLORS)
+        .map(
+            ([name, c]) =>
+                `<button class="swatch" style="--c:${c}" onclick="setMascotColor('${c}')" aria-label="${name}" aria-pressed="${s.mascotColor === c}"></button>`,
+        )
+        .join('')}</div></div>
     <div class="label">Recording</div>
     <div class="set"><span class="row">${ic('mic')}Mode</span><div class="seg"><button class="${s.demoMode ? '' : 'on'}" onclick="setMode(false)">Live · my voice</button><button class="${s.demoMode ? 'on' : ''}" onclick="setMode(true)">Demo</button></div></div>
     <div class="set small muted" id="micStatus">${s.demoMode ? 'Stop uses the sample Taglish recording. Works with no internet and no mic.' : 'Records your real voice.'}</div>
@@ -1065,6 +2184,9 @@ screens.profile = () => {
     <div class="set"><span class="row">${ic('moon')}Quiet hours</span><input class="field inl" value="${esc(s.quiet)}" onchange="setS('quiet',this.value,true)"></div>
     <div class="label">Notes</div>
     <div class="set"><span class="row">${ic('chat')}I talk in</span>${seg('language', ['English', 'Filipino', 'Taglish'])}</div>
+    <div class="label">Learning</div>
+    <div class="set"><span class="row">${ic('spark')}<span><div>Learning packages</div><div class="tiny">Flashcards and short quizzes</div></span></span><button class="toggle ${s.learning ? 'on' : ''}" role="switch" aria-checked="${!!s.learning}" aria-label="Learning packages" onclick="toggleLearning()"></button></div>
+    ${s.learning ? `<button class="li tap" onclick="go('learn')">${ic('note')}<span class="grow">Open learning packages</span>${ic('chev', 'i chev')}</button>` : ''}
     <div class="label">Privacy</div>
     <div class="set"><span class="row">${ic('lock')}<span><div>Keep notes on this phone only</div><div class="tiny">Audio is sent only to transcribe, never stored.</div></span></span>${tog('localOnly')}</div>
     <div class="label">AI connection</div>
@@ -1077,6 +2199,7 @@ screens.profile = () => {
       <button class="btn soft sm" style="margin-top:12px" onclick="testAI()">Test connection</button>
     </details>
     <div class="label">Demo tools</div>
+    <div class="set"><span class="row">${ic('clock')}<span><div>Simulate 2 months of use</div><div class="tiny">Fake notes and progress. Your own come back when you turn this off.</div></span></span><button class="toggle ${simOn() ? 'on' : ''}" role="switch" aria-checked="${simOn()}" aria-label="Simulate 2 months of use" onclick="toggleSim()"></button></div>
     <button class="li tap" onclick="useSample(true)">${ic('spark')}<span class="grow">Load sample recording now</span></button>
     <button class="li tap" onclick="pasteTranscript()">${ic('edit')}<span class="grow">Type a transcript instead</span></button>
     <button class="li tap" onclick="showBanner()">${ic('bell')}<span class="grow">Show a nudge banner</span></button>
@@ -1085,6 +2208,135 @@ screens.profile = () => {
     <p class="tiny" style="text-align:center;margin-top:24px">Untangle · NeuroBuild AI Challenge 2026 demo</p>
   </div></div>`;
 };
+// Two months of made-up notes. Every day is counted from today, so it never looks old.
+//   days ago | subject | title | bullet; bullet; ...     starts a note
+//   due <day> <title>                                    deadline (past ones are done)
+//   event <day> <HH:MM> <place>, <title>
+//   todo <day finished, or "open"> <title>               with no note above it, it's a typed-in to-do
+const SIM_NOTES = `
+todo 0 Pack my bag for tomorrow
+todo -2 Pay org membership fee
+todo -3 Charge my power bank
+todo -8 Buy index cards
+todo -11 Message my groupmates
+todo -18 Print my registration form
+todo open Return library book
+todo open Ask Bea for her slides
+1|OPM 101|Inventory management basics|EOQ is the order size that keeps total cost lowest.; Safety stock covers surprise demand or late deliveries.; Too much stock ties up cash.
+due 3 EOQ quiz
+todo open Email Sir about the missed seatwork
+3|ENV 101|Climate action plan for campus|Each group picks one building to study.; Our group got the library.; Suggest two low-cost ways to save energy.
+due 9 Climate action poster
+event 4 13:00 Room 301, Poster group meeting
+todo open Take photos of the library lights
+5|STAT 101|Hypothesis testing|Start with a null hypothesis: no effect or no difference.; A small p-value means the data would be surprising if the null were true.; Always state the conclusion in plain words.
+due 6 Hypothesis testing worksheet
+7|BA 103|Break-even analysis|Break-even is where total sales equal total costs.; Divide fixed costs by price minus variable cost per unit.; Show the solution, not just the answer.
+due 2 Break-even problem set
+todo -5 Borrow a scientific calculator
+9|ENT 102|Pricing our product|Check what students already pay for something similar.; Price must cover costs and still feel fair.; Try two prices and compare interest.
+event 8 10:00 AVR 2, Pitch practice
+12|OPM 101|Quality control|Find problems early, when they're cheap to fix.; Check sheets show which defects happen most.
+due -6 Quality control case
+15|ENV 101|Sorting waste on campus|Sort into biodegradable, recyclable and residual.; Most canteen waste can be composted.
+17|STAT 101|Sampling methods|Random sampling gives everyone an equal chance.; Asking only friends makes the results biased.
+due -10 Sampling plan
+20|BA 103|Cash flow statement|A business can be profitable and still run out of cash.; Three parts: operating, investing and financing.
+due -13 Cash flow exercise
+22|ENT 102|Value proposition|Say who it's for, what it solves and why it's better.; Keep it to one sentence.
+todo -20 Send Bea my draft sentence
+27|OPM 101|Midterm review|Covers forecasting, process charts and capacity.; One page of handwritten notes is allowed.
+due -25 OPM midterm
+29|STAT 101|Normal distribution|The curve is centered on the mean.; About 68% of values are within one standard deviation.
+due -26 STAT midterm
+31|ENV 101|Midterm coverage|Ecosystems, water quality and energy.; Half of the exam is essay questions.
+due -28 ENV midterm
+34|Unsorted|Org meeting about the acquaintance party|Our committee handles registration.; Doors open at 5 PM.
+todo -32 Make the registration form
+36|BA 103|Adjusting entries|Record income when earned, not when paid.; Do these before making the statements.
+38|OPM 101|Process flow charts|Draw each step in order, then look for waiting time.; The slowest step limits the whole process.
+due -33 Canteen flow chart
+41|STAT 101|Standard deviation|It shows how spread out the data is.; A small number means values are close to the mean.
+43|ENT 102|Customer interviews|Ask what people did before, not what they might do.; Each member interviews five students.
+due -37 Interview summary
+45|ENV 101|Water quality|Fish need enough dissolved oxygen to survive.; Wash the sample bottle before using it.
+todo -44 Bring a clean bottle for the lab
+48|BA 103|Journal entries|Every entry needs equal debits and credits.; Write a short explanation under each one.
+due -42 Journal entry exercises
+50|OPM 101|Forecasting demand|A moving average smooths out random ups and downs.; Compare the forecast with what really happened.
+due -46 Forecasting quiz
+53|STAT 101|Mean, median and mode|Use the median when there are extreme values.; The mode is the most common value.
+due -48 STAT problem set 1
+55|ENT 102|Finding a problem worth solving|Start with a problem, not a product.; Look for things students complain about every week.
+due -50 Problem statement
+58|ENV 101|Ecosystems and food chains|Energy moves from plants to the animals that eat them.; Only about 10% passes to the next level.
+60|BA 103|Intro to financial statements|The balance sheet shows what a business owns and owes.; Assets equal liabilities plus equity.
+todo -58 Print the chart of accounts
+62|OPM 101|What operations managers do|They turn inputs into products and services.; The main goals are cost, quality and speed.
+due -56 Reflection on a local business`;
+function simData() {
+    const out = { ...emptyDB(), settings: { ...db.settings }, simAt: new Date().toISOString() };
+    // No classes on Sundays. Past days get an afternoon time.
+    const day = n => {
+        const d = addDays(today(), +n);
+        return d.getDay() || !+n ? d : addDays(d, n < 0 ? -1 : 1);
+    };
+    const at = n => {
+        const d = day(n);
+        d.setHours(15);
+        return (+n ? d : new Date()).toISOString();
+    };
+    let n = null;
+    for (const line of SIM_NOTES.trim().split('\n')) {
+        const [, kind, when, rest] = line.match(/^(due|event|todo) (\S+) (.+)$/) || [];
+        if (kind === 'todo') {
+            const done = when !== 'open';
+            const x = { id: uid(), title: rest, quote: '', added: true, done };
+            x.createdAt = n ? n.createdAt : at(done ? when - 1 : -1);
+            x.doneAt = done ? at(when) : '';
+            if (done) out.wins[x.id] = x.doneAt;
+            (n ? n.todos : out.todos).push(x);
+        } else if (kind === 'due') {
+            const due = day(when),
+                done = when < 0,
+                start = addDays(due, -2);
+            const x = { id: uid(), title: rest, due: iso(due), time: '', quote: '', done };
+            x.startBy = iso(!done && start < today() ? today() : start);
+            if (done) out.wins[x.id] = at(when - 1);
+            n.deadlines.push(x);
+        } else if (kind === 'event') {
+            const [, time, location, title] = rest.match(/^(\S+) (.+?), (.+)$/);
+            n.events.push({ id: uid(), title, date: iso(day(when)), time, location, added: true });
+        } else {
+            const [ago, subject, title, text] = line.split('|');
+            const bullets = text.split('; ');
+            n = { id: uid(), createdAt: at(-ago), subject, aiSubject: subject, title, bullets };
+            n.transcript = `Okay so kanina, ano, ${bullets.join(' Tapos, ')} Yun lang.`;
+            Object.assign(n, { deadlines: [], events: [], todos: [] });
+            out.notes.push(n);
+            if (subject !== 'Unsorted' && !out.subjects.includes(subject)) out.subjects.push(subject);
+        }
+    }
+    return out;
+}
+function toggleSim() {
+    if (simOn()) {
+        const added = [...db.notes, ...db.todos].filter(x => x.createdAt > (db.simAt || '')).length;
+        if (
+            added &&
+            !confirm('Turn off simulated data? Notes and to-dos you added while it was on will be deleted.')
+        )
+            return;
+        localStorage.removeItem(SIM_KEY);
+    } else {
+        try {
+            localStorage.setItem(SIM_KEY, JSON.stringify(simData()));
+        } catch (e) {
+            return toast("Couldn't save the simulated data on this browser");
+        }
+    }
+    location.reload(); // start again with the other set of data
+}
 function resetApp(withDemo) {
     if (
         !confirm(
@@ -1105,6 +2357,9 @@ function resetApp(withDemo) {
         'quiet',
         'language',
         'localOnly',
+        'learning',
+        'packSubject',
+        'mascotColor',
     ].forEach(k => (db.settings[k] = keep[k]));
     db.settings.demoMode = false;
     save();
@@ -1251,6 +2506,9 @@ function togglePause() {
     b.innerHTML = ic(rec.paused ? 'play' : 'pause');
     b.setAttribute('aria-label', rec.paused ? 'Resume' : 'Pause');
     $('#recMascot')?.classList.toggle('paused', rec.paused);
+    const v = $('#recMascot video');
+    if (rec.paused) v?.pause();
+    else v?.play().catch(() => {});
 }
 async function startRecording() {
     if (!S().demoMode && !navigator.mediaDevices?.getUserMedia)
@@ -1362,7 +2620,7 @@ function paintWave(cv) {
         const h = Math.max(bw, l * H);
         // older bars (left) fade out; newest (right) are solid ink
         g.globalAlpha = 0.18 + 0.82 * (i / (levels.length - 1));
-        g.fillStyle = '#111';
+        g.fillStyle = S().mascotColor;
         const x = i * step + (step - bw) / 2;
         if (g.roundRect) {
             g.beginPath();

@@ -117,6 +117,16 @@
                 </symbol>
             </svg>
         </div>
+        <!-- Tints the idle mascot video (see paintMascot in app.js) -->
+        <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+            <filter id="mtint" color-interpolation-filters="sRGB">
+                <feComponentTransfer>
+                    <feFuncR type="table" tableValues="0 1" />
+                    <feFuncG type="table" tableValues="0 1" />
+                    <feFuncB type="table" tableValues="0 1" />
+                </feComponentTransfer>
+            </filter>
+        </svg>
         <div id="toast"></div>
 
         <script src="app.js"></script>
